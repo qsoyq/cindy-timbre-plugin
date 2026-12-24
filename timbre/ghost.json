@@ -2,10 +2,10 @@
   "schemaVersion": 3,
   "id": "timbre",
   "name": "听弦 Timbre",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minCindyVersion": "0.1.198",
   "author": "qsoyq",
-  "description": "对比模型指纹、分组排名和耗时，按供应商和路由追踪历史变化。",
+  "description": "对比模型指纹、分组排名和耗时，支持纯文本独立采样与卡片化结果展示，按供应商和路由追踪历史变化。",
   "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器或定时监测路由异常。",
   "icon": "icon.png",
   "entry": "main.js",
@@ -13,12 +13,14 @@
   "command": "timbre",
   "sessionContext": true,
   "showTaskPreferences": false,
+  "card": {},
   "agent": {
     "hostTools": [
       "control",
       "scheduler"
     ],
-    "tasks": true
+    "tasks": true,
+    "hiddenTasks": true
   },
   "node": {
     "entry": "node/worker.cjs",
@@ -46,7 +48,7 @@
     },
     {
       "name": "timbre_start",
-      "description": "用户要求检测指纹时开始新一轮，替换本会话未完成的检测。当前模型逐题直接作答，三题共约 900 个整数，消耗当前对话额度。每题只用 timbre_submit 交卷，禁止用代码、计算器、外部随机源或其他模型生成答案。",
+      "description": "用户要求在当前对话检测指纹时开始新一轮，替换本会话未完成的检测。当前模型逐题直接作答，三题共约 900 个整数，消耗当前对话额度。每题只用 timbre_submit 交卷，禁止用代码、计算器、外部随机源或其他模型生成答案。若需排除共享上下文偏差、对齐 Dubias 独立采样体验，优先改用 timbre_batch。",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -65,8 +67,8 @@
           },
           "answer": {
             "type": "string",
-            "description": "当前模型对该题的原始回答，仅含用逗号或空格分隔的整数。",
-            "maxLength": 6000
+            "description": "当前模型对该题的原始回答，直接包含所选整数序列。",
+            "maxLength": 12000
           }
         },
         "required": [
@@ -100,7 +102,7 @@
     },
     {
       "name": "timbre_batch",
-      "description": "仅用户要求独立采样时用 start，新建三个可见任务，每个模型独立答一题，共约 900 个整数。用 status 查询进度和结果，不重复启动。",
+      "description": "仅用户要求独立采样时用 start，新建三个独立上下文的后台任务并锁定当前具体路由（不重走路由组负载均衡），直接发送纯净测试题、由插件自动回收回答并汇总评分（共约 900 个整数）。用 status 查询进度和联合结果，不重复启动。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -115,15 +117,6 @@
         "required": [
           "action"
         ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "timbre_sample",
-      "description": "仅在听弦新建的采样任务中领取一道题。自己直接选择数字，禁止代码、计算器、随机源或其他模型。仅用 timbre_submit 交卷一次。",
-      "parameters": {
-        "type": "object",
-        "properties": {},
         "additionalProperties": false
       }
     },
@@ -170,6 +163,6 @@
       }
     }
   ],
-  "releaseNotes": "新增单组、两两组合排名和计时，本机保留最近的检测摘要，可比较渠道、查看趋势或清空。支持用实测 token 数核验分词器。新增普通任务、定时任务管理和应用内提醒权限，需确认更新。独立检测会新建三个任务，定时检测会持续消耗模型额度，两者均按需开启。",
+  "releaseNotes": "重构独立采样为三个独立工作区后台纯文本任务并锁定当前具体路由，消除共享上下文、工具包装与路由组重新选源偏差；接入 SDK 宽容解析并规范化带供应商前缀及别名的模型 ID；补齐候选原始分、序列特征与越界诊断，并新增原生聊天结果卡片。升级需确认后台任务权限，安装本身不会发起采样。",
   "notify": true
 }
