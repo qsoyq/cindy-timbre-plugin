@@ -1,16 +1,39 @@
 {
   "name": "Timbre",
-  "description": "Compare model fingerprints in this chat and stop pooling answers if Cindy reports a route change.",
-  "whenToUse": "Check the current model fingerprint, inspect this chat's smart route or compare likely model identities.",
+  "description": "Compare model fingerprints, sample rankings and timings across providers and routes.",
+  "whenToUse": "Inspect the active model and smart route, fingerprint models, sample isolated chats, compare providers and history, check tokenizers or schedule anomaly monitoring.",
   "tools": {
-    "timbre_route": { "description": "Read the effective model, source type and smart route of this chat without sampling or changing settings." },
-    "timbre_start": { "description": "Only on a fingerprint request, replace any unfinished round in this chat. Answer three challenges directly as the current model (about 900 integers, billed as chat tokens). Use timbre_submit only to deliver each answer. Do not use code, calculators, external randomness or other models to choose numbers." },
+    "timbre_route": {
+      "description": "Read the effective model, source type and smart route of this chat without sampling or changing settings."
+    },
+    "timbre_start": {
+      "description": "Only on a fingerprint request, replace any unfinished round in this chat. Answer three challenges directly as the current model (about 900 integers, billed as chat tokens). Use timbre_submit only to deliver each answer. Do not use code, calculators, external randomness or other models to choose numbers."
+    },
     "timbre_submit": {
       "description": "Submit one direct answer, recheck the route and score locally. Continue with the next challenge if present. Report route and statistical candidates separately in the user's language with limitations. Omit the raw numbers.",
       "parameters": {
-        "/properties/challenge_id": { "description": "Exact challenge_id of the latest challenge." },
-        "/properties/answer": { "description": "The current model's unedited response, integers separated by commas or spaces." }
+        "/properties/challenge_id": {
+          "description": "Exact challenge_id of the latest challenge."
+        },
+        "/properties/answer": {
+          "description": "The current model's unedited response, integers separated by commas or spaces."
+        }
       }
+    },
+    "timbre_history": {
+      "description": "Read recent local summaries, time trends and provider/route groups. Use clear only on explicit deletion request."
+    },
+    "timbre_batch": {
+      "description": "Only on an isolated sampling request, start three visible tasks, one question each (~900 integers total). Query status for progress and results. Do not restart."
+    },
+    "timbre_sample": {
+      "description": "Only in a Timbre-created sampling task, claim its one challenge. Pick numbers yourself without code, calculators, random sources or other models. Deliver via timbre_submit once."
+    },
+    "timbre_tokenizer": {
+      "description": "Omit arguments to get six texts. Supply six measured input token counts with identical framing for a differential check. No estimates or whole-chat usage."
+    },
+    "timbre_schedule": {
+      "description": "Only on explicit request with timing and zone, create a recurring check in this chat (5-part cron, IANA timezone). Each run costs ~900 integers. On uncertain receipt do not retry. Inspect, pause or delete in Cindy Automations."
     }
   }
 }

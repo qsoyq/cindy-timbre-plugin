@@ -2,13 +2,16 @@
   "name": "cindy-timbre-plugin",
   "private": true,
   "description": "In-session model fingerprinting for Cindy",
-  "engines": { "node": ">=22.15.0" },
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "package": "npm run build && node scripts/package.mjs"
   },
   "devDependencies": {
+    "gpt-tokenizer": "4.1.2",
     "lmfpd-data": "0.0.1797940686959",
     "lmfpd-sdk": "0.4.0"
   }
