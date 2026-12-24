@@ -94,4 +94,6 @@ npm run package
 
 产物位于 `dist/timbre-1.2.0.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选择 `timbre/`。测试使用模拟宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过不代表归因准确率。
 
+当修改 `timbre/ghost.json` 的 `version`（严格高于合并前版本且尚未存在同名 tag/Release）并合入 `main` 后，GitHub Actions 会在测试与打包通过后自动校验产物 SHA-256 并发布对应 `v<version>` Release（附带 `timbre-<version>.cindy`）。PR 与未提升版本号的 `main` 提交不会触发发布。
+
 手动验收时在中英文、明暗主题下核对插件详情、原生聊天卡片与聊天入口。分别在固定模型和智能路由中运行独立采样与当前对话检测，重点检查具体路由锁定、模型 ID 规范化、历史脱敏、定时任务绑定与异常提醒。用完测试调度后在自动化中删除。
