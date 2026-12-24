@@ -1,0 +1,16 @@
+{
+  "name": "Timbre",
+  "description": "Compare model fingerprints in this chat and stop pooling answers if Cindy reports a route change.",
+  "whenToUse": "Check the current model fingerprint, inspect this chat's smart route or compare likely model identities.",
+  "tools": {
+    "timbre_route": { "description": "Read the effective model, source type and smart route of this chat without sampling or changing settings." },
+    "timbre_start": { "description": "Only on a fingerprint request, replace any unfinished round in this chat. Answer three challenges directly as the current model (about 900 integers, billed as chat tokens). Use timbre_submit only to deliver each answer. Do not use code, calculators, external randomness or other models to choose numbers." },
+    "timbre_submit": {
+      "description": "Submit one direct answer, recheck the route and score locally. Continue with the next challenge if present. Report route and statistical candidates separately in the user's language with limitations. Omit the raw numbers.",
+      "parameters": {
+        "/properties/challenge_id": { "description": "Exact challenge_id of the latest challenge." },
+        "/properties/answer": { "description": "The current model's unedited response, integers separated by commas or spaces." }
+      }
+    }
+  }
+}

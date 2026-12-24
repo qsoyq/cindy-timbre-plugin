@@ -1,2 +1,52 @@
-# cindy-timbre-plugin
-听弦 Timbre · In-session model fingerprinting for Cindy with smart route change detection and offline Dubias scoring.
+<p align="center"><img src="timbre/icon.png" width="92" alt="听弦 Timbre"></p>
+
+# 听弦 Timbre
+
+在当前 Cindy 对话里做模型指纹检测。先看智能路由选中了谁，再看回答与哪些模型的参考样本最相似。
+
+[English guide](timbre/README.md) · [构建记录与安装包](https://github.com/qsoyq/cindy-timbre-plugin/actions/workflows/check.yml) · [Dubias 原理](https://lm.ikale.io/docs/principles/)
+
+## 使用
+
+使用 Cindy 桌面版 0.1.198 或更高版本。下载成功构建中的 **timbre-cindy** 产物，解压外层 ZIP，将里面的 `.cindy` 文件导入 Cindy 并核对权限。也可以按下文自行构建。无需额外 API 密钥。
+
+在要检查的那条对话里，任选一条发送。
+
+```text
+$timbre 只看当前路由
+```
+
+```text
+$timbre 检测当前模型指纹
+```
+
+- **只看路由** 读取生效模型、引擎、推理强度、来源类型、智能路由组与待生效变更。不会触发数字题。
+- **检测指纹** 当前模型依次完成三道数字挑战，每题约 300 个整数。由此产生的上下文及回答消耗当前会话额度。插件不创建独立任务，不修改模型或路由。
+- **查看结果** 将 Cindy 报告的生效模型与本地参考库前五名分开展示。采样不足时只给部分排名或无法评分的原因。只有三份有效回答且评分器支持校准时才展示库内概率。
+
+## 智能路由
+
+插件在出第一题前与每次交卷时读取 `get_session_runtime`。它只使用当前任务的 `effective`，不会用默认配置或待生效选择代替。若轮次、运行配置版本、模型、供应商、来源设备、账号槽位、路由组或最近切换记录发生变化，就丢弃本轮样本。需要时在稳定的同一对话中重新开始。
+
+这是四次快照。服务端未暴露的切换可能无法发现。同一对话的指令、历史答案和工具调用格式也会影响模型的数字偏好，三份回答并非独立样本。库外模型仍可能得到相近候选，概率不等同于渠道真实性或模型身份证明。
+
+## 数据与权限
+
+- `sessionContext` 提供宿主注入的会话标识。插件不读取项目文件或聊天历史。
+- `agent.hostTools.control` 是 Cindy 的任务控制权限组，范围包含写操作。本插件只调用 `get_session_runtime` 读取当前任务，不调用任何修改接口。工具结果不返回设备、账户和供应商内部 ID。
+- `node` 启动随包评分器。题目和回答经当前聊天模型处理，可能保留在 Cindy 的正常对话或工具记录里。插件不向第三方上传回答，不直接连接模型接口，不自行落盘保存样本。未完成的检测仅在内存中保留约 15 分钟，重启、同会话重新开始或检测结束会清除旧样本。
+- [Dubias](https://github.com/Ikaleio/dubias) 的 `lmfpd-sdk@0.4.0` 和 `lmfpd-data@0.0.1797940686959` 均按 MIT 许可随包分发，原始许可由构建脚本复制到 `node/vendor/`。参考库构建于 2026-12-22，包含 89 种指纹。更新依赖时需同步验证测试与库版本。
+
+## 开发与验证
+
+需要 Node.js 22.15+（推荐 24）、npm、zip 和 unzip。仓库不提交生成的评分库。每次构建均从锁定依赖中解压并校验数据，运行时不下载。
+
+```sh
+npm ci --ignore-scripts
+npm test
+npm run package
+```
+
+生成的安装包位于 `dist/timbre-1.0.0.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选 `timbre/` 目录。测试使用模拟的宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过表示流程可用，不代表归因准确率。
+
+手动验收时先在中英文、明暗主题下核对插件详情和聊天入口。分别在固定模型和智能路由对话中执行上面两条命令，核对生效配置与候选是否分开展示。遇到权限不足、无生效模型或样本失效时，应停止给出归因。

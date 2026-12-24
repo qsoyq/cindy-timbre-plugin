@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.cindy
+timbre/node/vendor/
+.DS_Store
