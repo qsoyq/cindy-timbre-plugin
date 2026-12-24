@@ -2,11 +2,13 @@
   "schemaVersion": 3,
   "id": "timbre",
   "name": "听弦 Timbre",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "minCindyVersion": "0.1.150",
   "author": "qsoyq",
   "description": "对比模型指纹、分组排名和耗时，支持纯文本独立采样与卡片化结果展示，按供应商和路由追踪历史变化。",
   "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器或定时监测路由异常。",
+  "githubRelease": "qsoyq/cindy-timbre-plugin",
+  "settingsHtml": "settings.html",
   "icon": "icon.png",
   "entry": "main.js",
   "launch": "on-demand",
@@ -163,6 +165,6 @@
       }
     }
   ],
-  "releaseNotes": "将最低 Cindy 桌面版要求从 0.1.198 降至 0.1.150（涵盖运行时路由来源、宿主工具、独立后台任务与原生卡片等全部依赖能力），降低旧版 Cindy 安装门槛，功能与权限不变。",
+  "releaseNotes": "新增 GitHub Release 更新入口。旧版用户请先手动导入一次 v1.2.2，之后可在听弦设置中检查并确认安装新版本。权限和检测功能不变。",
   "notify": true
 }

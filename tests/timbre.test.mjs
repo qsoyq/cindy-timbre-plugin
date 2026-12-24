@@ -120,7 +120,10 @@ const fixture = (q, n) => Array.from({ length: q.expected_count ?? q }, (_, i) =
 
 test('manifest and both languages agree on tools, permissions and card capability', () => {
   assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler'])
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.2.2')
+  assert.equal(manifest.githubRelease, 'qsoyq/cindy-timbre-plugin')
+  assert.equal(manifest.settingsHtml, 'settings.html')
+  assert.match(read(manifest.settingsHtml), /GitHub Release/)
   assert.equal(manifest.minCindyVersion, '0.1.150')
   assert.equal(manifest.agent.tasks, true)
   assert.equal(manifest.agent.hiddenTasks, true)

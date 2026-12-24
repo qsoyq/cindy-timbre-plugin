@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const m = JSON.parse(readFileSync('timbre/ghost.json'))
-const files = ['ghost.json', m.entry, m.node.entry, m.icon, ...Object.values(m.locales),
+const files = ['ghost.json', m.entry, m.settingsHtml, m.node.entry, m.icon, ...Object.values(m.locales),
   ...Object.values(m.readme), ...['sdk.mjs', 'shared_detector.bin', 'unified_bank.json',
     'probes.json', 'gpt-tokenizer-LICENSE.txt', 'lmfpd-data-LICENSE.txt', 'lmfpd-sdk-LICENSE.txt'].map(f => 'node/vendor/' + f)].filter(Boolean)
 mkdirSync('dist', {recursive: true})
