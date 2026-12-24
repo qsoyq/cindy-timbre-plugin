@@ -8,6 +8,7 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,3 +25,71 @@ jobs:
           name: timbre-cindy
           path: dist/*.cindy
           if-no-files-found: error
+
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Evaluate release version and guards
+        id: plan
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release.mjs plan
+      - name: Download verified package artifact
+        if: steps.plan.outputs.should_release == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: timbre-cindy
+          path: release-dist
+      - name: Verify package integrity and prepare release notes
+        id: prepare
+        if: steps.plan.outputs.should_release == 'true'
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASSET_DIR: release-dist
+          NOTES_FILE: release-notes.md
+        run: node scripts/release.mjs prepare
+      - name: Create GitHub Release
+        if: steps.plan.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          TITLE: ${{ steps.plan.outputs.title }}
+          PRERELEASE: ${{ steps.plan.outputs.prerelease }}
+          MARK_LATEST: ${{ steps.plan.outputs.mark_latest }}
+          ASSET_PATH: ${{ steps.prepare.outputs.asset_path }}
+          NOTES_FILE: ${{ steps.prepare.outputs.notes_file }}
+        run: |
+          args=(
+            "$TAG"
+            "$ASSET_PATH"
+            --target "$GITHUB_SHA"
+            --title "$TITLE"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          elif [ "$MARK_LATEST" = "true" ]; then
+            args+=(--latest)
+          else
+            args+=(--latest=false)
+          fi
+          gh release create "${args[@]}"
