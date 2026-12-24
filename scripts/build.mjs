@@ -27,3 +27,16 @@ copyFileSync(join(sdk, 'index.js'), join(target, 'sdk.mjs'))
 for (const dir of [sdk, source])
   copyFileSync(join(dir, 'LICENSE'), join(target, basename(dir) + '-LICENSE.txt'))
 console.log(info.built_at, info.models.length, 'reference identities')
+
+// Only fixed, reproducible probe counts ship in the plugin, no tokenizer runtime.
+const texts = ['hello', '听弦检测模型路由与时间。', '東京都で寿司を食べたいです。',
+  'مرحبا بالعالم، كيف حالك اليوم؟', 'antidisestablishmentarianism', '⭐️🎹🧭🦋🌍']
+const counts = {}
+for (const name of ['o200k_base', 'cl100k_base', 'p50k_base']) {
+  const { encode } = await import('gpt-tokenizer/encoding/' + name)
+  counts[name] = texts.map(text => encode(text).length)
+}
+if (new Set(Object.values(counts).map(v => v.map(n => n - v[0]).join())).size !== 3)
+  throw Error('Ambiguous tokenizer probes')
+writeFileSync(join(target, 'probes.json'), JSON.stringify({texts, counts}))
+copyFileSync(join(root, 'node_modules/gpt-tokenizer/LICENSE'), join(target, 'gpt-tokenizer-LICENSE.txt'))

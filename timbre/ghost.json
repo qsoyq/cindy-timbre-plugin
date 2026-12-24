@@ -2,36 +2,56 @@
   "schemaVersion": 3,
   "id": "timbre",
   "name": "听弦 Timbre",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minCindyVersion": "0.1.198",
   "author": "qsoyq",
-  "description": "在当前对话里比对模型指纹，检测期间若智能路由发生切换就停止合并评分。",
-  "whenToUse": "用户想检测当前模型指纹、核对智能路由实际选中的模型、查看当前会话路由或比较模型候选时使用。",
+  "description": "对比模型指纹、分组排名和耗时，按供应商和路由追踪历史变化。",
+  "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器或定时监测路由异常。",
   "icon": "icon.png",
   "entry": "main.js",
   "launch": "on-demand",
   "command": "timbre",
   "sessionContext": true,
   "showTaskPreferences": false,
-  "agent": { "hostTools": ["control"] },
+  "agent": {
+    "hostTools": [
+      "control",
+      "scheduler"
+    ],
+    "tasks": true
+  },
   "node": {
     "entry": "node/worker.cjs",
     "protocol": "json-rpc-stdio",
     "lifecycle": "on-demand",
     "idleTimeoutSeconds": 1200
   },
-  "locales": { "en": "locales/en.json", "zh-CN": "locales/zh-CN.json" },
-  "readme": { "en": "README.md", "zh-CN": "README.zh-CN.md" },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json"
+  },
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
   "tools": [
     {
       "name": "timbre_route",
       "description": "只查看当前任务的生效模型、来源类型与智能路由，不出题、不切换模型。",
-      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
     },
     {
       "name": "timbre_start",
       "description": "用户要求检测指纹时开始新一轮，替换本会话未完成的检测。当前模型逐题直接作答，三题共约 900 个整数，消耗当前对话额度。每题只用 timbre_submit 交卷，禁止用代码、计算器、外部随机源或其他模型生成答案。",
-      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
     },
     {
       "name": "timbre_submit",
@@ -39,12 +59,117 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "challenge_id": { "type": "string", "description": "最新一道题的 challenge_id，原样传回。" },
-          "answer": { "type": "string", "description": "当前模型对该题的原始回答，仅含用逗号或空格分隔的整数。", "maxLength": 6000 }
+          "challenge_id": {
+            "type": "string",
+            "description": "最新一道题的 challenge_id，原样传回。"
+          },
+          "answer": {
+            "type": "string",
+            "description": "当前模型对该题的原始回答，仅含用逗号或空格分隔的整数。",
+            "maxLength": 6000
+          }
         },
-        "required": ["challenge_id", "answer"],
+        "required": [
+          "challenge_id",
+          "answer"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "timbre_history",
+      "description": "查看本机最近检测、按时间的趋势和分供应商、路由统计。仅用户明确要求清空时用 clear。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "show",
+              "clear"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "timbre_batch",
+      "description": "仅用户要求独立采样时用 start，新建三个可见任务，每个模型独立答一题，共约 900 个整数。用 status 查询进度和结果，不重复启动。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "status"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "timbre_sample",
+      "description": "仅在听弦新建的采样任务中领取一道题。自己直接选择数字，禁止代码、计算器、随机源或其他模型。仅用 timbre_submit 交卷一次。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "timbre_tokenizer",
+      "description": "不传参数获取六条固定文本，提供相同封装下实测的六个输入 token 数 counts 做差分核验。不要用估计值或整段上下文用量。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            "minItems": 6,
+            "maxItems": 6
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "timbre_schedule",
+      "description": "仅用户明确要求定时检测并指定时间和时区后，按五段 cron 和 IANA 时区创建绑定当前对话的循环检测，每轮约 900 个整数。可能持续计费。回执不明勿重试，去 Cindy 自动化核对、暂停或删除。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cron": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "cron",
+          "timezone"
+        ],
         "additionalProperties": false
       }
     }
-  ]
+  ],
+  "releaseNotes": "新增单组、两两组合排名和计时，本机保留最近的检测摘要，可比较渠道、查看趋势或清空。支持用实测 token 数核验分词器。新增普通任务、定时任务管理和应用内提醒权限，需确认更新。独立检测会新建三个任务，定时检测会持续消耗模型额度，两者均按需开启。",
+  "notify": true
 }
