@@ -97,6 +97,29 @@ function normKind(kind) {
   return kind === 'claude-code' ? 'cc' : kind
 }
 
+const STALL_HINT_MS = 45 * 1000
+
+function isRemoteCodex(route) {
+  return Boolean(route && normKind(route.agentKind) === 'codex' && route.agentDeviceId)
+}
+
+function isPermissionModeRejected(err) {
+  const code = String(err?.errorCode || err?.code || '')
+  const msg = String(err?.message || '')
+  return code === 'PERMISSION_DENIED' || code === 'INVALID_REQUEST' ||
+    /PERMISSION_DENIED|exceeds plugin dispatch policy|Unsupported task creation permission/i.test(msg)
+}
+
+function isChildPermissionStalled(childRt, now = Date.now()) {
+  if (!childRt?.ok) return false
+  if (childRt.phase === 'waiting-permission' || childRt.attention === true) return true
+  if (childRt.active === true && childRt.last_activity_at == null && typeof childRt.started_at === 'string') {
+    const startedMs = Date.parse(childRt.started_at)
+    if (Number.isFinite(startedMs) && now - startedMs >= STALL_HINT_MS) return true
+  }
+  return false
+}
+
 function sameRouteConfig(a, b) {
   if (!a || !b) return false
   return normKind(a.agentKind) === normKind(b.agentKind) &&
@@ -239,29 +262,51 @@ function renderRouteCard(route, lang) {
   return { html, height: 106 }
 }
 
-function renderProgressCard(route, completed, total, hidden, lang) {
+function renderProgressCard(route, completed, total, hidden, lang, options = {}) {
   const zh = lang === 'zh'
   const pct = Math.max(8, Math.round((completed / Math.max(1, total)) * 100))
+  const stalled = Number(options.stalled) > 0 ? Number(options.stalled) : 0
   const sub = [
     route?.model,
     route?.harness,
     route?.effort ? (zh ? '推理 ' : 'effort ') + route.effort : null,
     hidden ? (zh ? '后台独立任务' : 'background isolated tasks') : (zh ? '独立任务' : 'isolated tasks')
   ].filter(Boolean).join(' · ')
+  let footerText
+  let footerColor = 'var(--text-secondary,#6b7280)'
+  let height = 126
+  if (stalled > 0) {
+    footerColor = 'var(--status-warn,#d97706)'
+    height = 148
+    footerText = zh
+      ? '检测到 ' + stalled + ' 个子任务启动后长时间无输出，可能卡在远端权限确认' +
+        (options.revealed ? '（已取消隐藏，请在侧栏查看并处理）' : '（请在侧栏对应独立任务中查看并处理）') + '。'
+      : stalled + ' sampling task(s) have had no output since start and may be waiting on a remote permission prompt' +
+        (options.revealed ? ' (unhidden in the sidebar so you can approve or deny).' : ' (check the isolated tasks in the sidebar).')
+  } else if (options.visibleForPermission) {
+    height = 138
+    footerText = zh
+      ? '当前对话非完全访问，三个远端 Codex 独立任务保持可见，如弹出权限确认可直接处理。'
+      : 'Parent chat is not in Full access; keeping the three remote Codex tasks visible in case a permission prompt appears.'
+  } else {
+    footerText = zh
+      ? '三个任务并行发送纯文本题目，锁定当前具体路由。稍后查询即可汇总结果。'
+      : 'Three clean plain-text tasks pinned to the current concrete route. Poll status shortly for combined results.'
+  }
   const html = cardWrap(
     '<header style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
       '<strong style="font-size:13px;">' + (zh ? '听弦 Timbre · 独立采样进行中' : 'Timbre · Isolated Sampling') + '</strong>' +
-      badge(completed + '/' + total, 'info') +
+      badge(completed + '/' + total, stalled > 0 ? 'warn' : 'info') +
     '</header>' +
     '<div style="font-size:12px;color:var(--text-secondary,#6b7280);margin-bottom:8px;">' + esc(sub) + '</div>' +
     '<div style="height:6px;border-radius:999px;background:var(--border-default,#e5e7eb);overflow:hidden;">' +
       '<div style="height:100%;width:' + pct + '%;background:var(--accent,#2563eb);border-radius:999px;"></div>' +
     '</div>' +
-    '<footer style="margin-top:8px;font-size:11px;color:var(--text-secondary,#6b7280);">' +
-      (zh ? '三个任务并行发送纯文本题目，锁定当前具体路由。稍后查询即可汇总结果。' : 'Three clean plain-text tasks pinned to the current concrete route. Poll status shortly for combined results.') +
+    '<footer style="margin-top:8px;font-size:11px;color:' + footerColor + ';">' +
+      esc(footerText) +
     '</footer>'
   )
-  return { html, height: 126 }
+  return { html, height }
 }
 
 function renderResultCard(result, lang) {
@@ -430,6 +475,9 @@ async function pollBatch(session, callId, request) {
 
     let finalResult = null
     const terminalRunIds = new Set()
+    let stalledCount = 0
+    let revealedNow = false
+    const checkRemoteStall = isRemoteCodex(state.pinnedRoute)
 
     for (const item of state.runs || []) {
       const runInfo = await cindy.tasks.getRun({ runId: item.runId })
@@ -479,6 +527,19 @@ async function pollBatch(session, callId, request) {
         })
         finalResult = failed.result
         break
+      } else if (status === 'running' && checkRemoteStall) {
+        try {
+          const rtRes = await cindy.host.call('cindy_helper', 'get_session_runtime', { session_id: item.taskId })
+          if (!rtRes?.isError && isChildPermissionStalled(payload(rtRes))) {
+            stalledCount++
+            if (state.hidden && typeof cindy.tasks.setHidden === 'function') {
+              try {
+                await cindy.tasks.setHidden({ taskId: item.taskId, hidden: false })
+                revealedNow = true
+              } catch {}
+            }
+          }
+        } catch {}
       }
     }
 
@@ -496,20 +557,33 @@ async function pollBatch(session, callId, request) {
         })
       } catch {}
       const remaining = (state.runs || []).filter(r => !terminalRunIds.has(r.runId))
-      await cleanupChildren(state.children, remaining, state.hidden)
+      await cleanupChildren(state.children, remaining, state.autoArchive ?? state.hidden)
       const lang = await getLocale()
       const card = renderResultCard(finalResult, lang)
       await sendCard(callId, card.html, card.height)
       return finalResult
     }
 
-    const statusObj = await request('batch_status', { id: state.id })
+    const statusObj = await request('batch_status', {
+      id: state.id,
+      ...(revealedNow ? { revealed: true } : {})
+    })
+    const effectiveHidden = statusObj.hidden ?? state.hidden
     const lang = await getLocale()
-    const card = renderProgressCard(state.route, statusObj.completed ?? 0, statusObj.total ?? 3, state.hidden, lang)
+    const card = renderProgressCard(
+      state.route, statusObj.completed ?? 0, statusObj.total ?? 3, effectiveHidden, lang,
+      { stalled: stalledCount, revealed: revealedNow }
+    )
     await sendCard(callId, card.html, card.height)
     return {
       ...statusObj,
-      next: 'Wait a moment and check timbre_batch with action=status again.'
+      ...(stalledCount > 0 ? { stalled_samples: stalledCount } : {}),
+      ...(revealedNow ? { revealed: true } : {}),
+      next: stalledCount > 0
+        ? 'One or more sampling tasks have had no output since start and may be waiting on a remote permission prompt' +
+          (revealedNow ? ' (unhidden in the sidebar so the user can approve or deny).' : ' (check the visible isolated tasks in the sidebar).') +
+          ' Poll timbre_batch with action=status again after handling or waiting.'
+        : 'Wait a moment and check timbre_batch with action=status again.'
     }
   })
   polling.set(session, run)
@@ -547,15 +621,38 @@ async function isolated(action, session, callId, request, runtime, snap) {
       if (!caps.remoteRoutes) return { status: 'remote_route_unsupported' }
       route.agentDeviceId = p.provider_device_id
     }
-    hidden = caps.hiddenTasks === true
+    const remoteCodex = isRemoteCodex(route)
+    const parentPerm = typeof runtime.permission_mode === 'string' ? runtime.permission_mode : null
+    // Inherit bypassPermissions (never escalate) on remote Codex so exec-server startup scans do not stall hidden tasks for 10m.
+    let useBypass = remoteCodex && parentPerm === 'bypassPermissions'
+    let visibleForPermission = remoteCodex && parentPerm !== null && !useBypass
+    hidden = caps.hiddenTasks === true && !visibleForPermission
     for (let i = 1; i <= 3; i++) {
-      const createOpts = {
-        route, callId, isolatedWorkspace: true,
-        requestKey: 'timbre-' + callId + '-create-' + i,
-        title: 'Timbre · ' + i + '/3'
+      const makeCreateOpts = (withBypass, useHidden, suffix = '') => {
+        const opts = {
+          route, callId, isolatedWorkspace: true,
+          requestKey: 'timbre-' + callId + '-create-' + i + suffix,
+          title: 'Timbre · ' + i + '/3'
+        }
+        if (useHidden) opts.hidden = true
+        if (withBypass) opts.permissionMode = 'bypassPermissions'
+        return opts
       }
-      if (hidden) createOpts.hidden = true
-      const created = await cindy.tasks.create(createOpts)
+      let created
+      try {
+        created = await cindy.tasks.create(makeCreateOpts(useBypass, hidden))
+      } catch (createErr) {
+        if (!useBypass || !isPermissionModeRejected(createErr)) throw createErr
+        useBypass = false
+        visibleForPermission = true
+        hidden = false
+        for (const prior of tasks) {
+          if (prior?.taskId) {
+            try { await cindy.tasks.setHidden?.({ taskId: prior.taskId, hidden: false }) } catch {}
+          }
+        }
+        created = await cindy.tasks.create(makeCreateOpts(false, false, '-fallback'))
+      }
       if (created?.resolvedConfig && !sameRouteConfig(created.resolvedConfig, route))
         throw Error('ROUTE_MISMATCH_ON_CREATE')
       tasks.push(created)
@@ -577,11 +674,14 @@ async function isolated(action, session, callId, request, runtime, snap) {
     }
     await request('batch_attach_runs', { id: batch.id, runs: sentRuns })
     const lang = await getLocale()
-    const card = renderProgressCard(snap.route, 0, 3, hidden, lang)
+    const card = renderProgressCard(snap.route, 0, 3, hidden, lang, { visibleForPermission })
     await sendCard(callId, card.html, card.height)
     return {
       status: 'started', total: 3, hidden,
-      next: 'Wait a moment and call timbre_batch with action=status in this parent chat for the combined result. Do not start again. Expires in 15 minutes.'
+      ...(useBypass ? { inherited_permission_mode: 'bypassPermissions' } : {}),
+      next: visibleForPermission
+        ? 'Isolated remote Codex tasks are kept visible in the sidebar in case a permission prompt appears. Wait a moment and call timbre_batch with action=status in this parent chat for the combined result. Do not start again. Keeps alive while running (up to 45 minutes).'
+        : 'Wait a moment and call timbre_batch with action=status in this parent chat for the combined result. Do not start again. Keeps alive while running (up to 45 minutes).'
     }
   } catch (err) {
     if (batch?.id) await request('batch_abort', { id: batch.id })

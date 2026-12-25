@@ -7,7 +7,14 @@ const tokenizer = require('./vendor/probes.json')
 
 const rounds = new Map()
 const batches = new Map()
-const lifetime = 15 * 60 * 1000
+const roundLifetime = 15 * 60 * 1000
+const batchLifetime = 25 * 60 * 1000
+const batchRenewWindow = 15 * 60 * 1000
+const batchMaxLifetime = 45 * 60 * 1000
+function extendBatchExpiry(batch, now) {
+  if (!batch || batch.result) return
+  batch.expires = Math.min(batch.started + batchMaxLifetime, Math.max(batch.expires, now + batchRenewWindow))
+}
 function expire() {
   for (const store of [rounds, batches])
     for (const [key, value] of store)
@@ -183,6 +190,8 @@ async function main() {
       if (!batch || (params.id && batch.id !== params.id)) return { status: 'no_batch' }
       if (batch.result) return batch.result
       if (method === 'batch_abort') return finishBatch(batch, { status: params.reason || 'dispatch_failed' })
+      if (params.revealed === true) batch.hidden = false
+      extendBatchExpiry(batch, now)
       return { status: 'running', completed: batch.outputs.filter(Boolean).length, total: 3, hidden: batch.hidden }
     }
     if (method === 'batch_begin') {
@@ -196,8 +205,9 @@ async function main() {
       const batch = {
         id: randomUUID(), mode: 'isolated',
         pinnedKey: params.pinnedKey, pinnedRoute: params.pinnedRoute,
-        hidden: Boolean(params.hidden), provider: params.provider,
-        route, started: now, expires: now + lifetime,
+        hidden: Boolean(params.hidden), autoArchive: Boolean(params.hidden),
+        provider: params.provider,
+        route, started: now, expires: now + batchLifetime,
         outputs: [null, null, null], questions, children, runs: null, result: null
       }
       batches.set(session, batch)
@@ -210,16 +220,18 @@ async function main() {
       const batch = batches.get(session)
       if (!batch || batch.id !== params.id || batch.result) return { status: 'no_batch' }
       batch.runs = params.runs
+      extendBatchExpiry(batch, now)
       return { status: 'attached' }
     }
     if (method === 'batch_poll_state') {
       const batch = batches.get(session)
       if (!batch) return { status: 'no_batch' }
       if (batch.result) return { status: 'done', id: batch.id, result: batch.result }
+      extendBatchExpiry(batch, now)
       return {
         status: 'pending', id: batch.id, route: batch.route,
         pinnedKey: batch.pinnedKey, pinnedRoute: batch.pinnedRoute,
-        hidden: batch.hidden, children: batch.children,
+        hidden: batch.hidden, autoArchive: batch.autoArchive, children: batch.children,
         runs: (batch.runs || []).filter(r => !batch.outputs[r.index])
       }
     }
@@ -291,7 +303,7 @@ async function main() {
       if (rounds.size >= 128 && !round) return { status: 'busy' }
       const current = {
         route, identity, mode: 'chat', started: params.started ?? now,
-        questions: generateChallenges(3), outputs: [], expires: now + lifetime
+        questions: generateChallenges(3), outputs: [], expires: now + roundLifetime
       }
       rounds.set(session, current)
       return challenge(current)
