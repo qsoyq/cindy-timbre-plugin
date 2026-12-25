@@ -120,7 +120,7 @@ const fixture = (q, n) => Array.from({ length: q.expected_count ?? q }, (_, i) =
 
 test('manifest and both languages agree on tools, permissions and card capability', () => {
   assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler'])
-  assert.equal(manifest.version, '1.2.2')
+  assert.equal(manifest.version, '1.2.3')
   assert.equal(manifest.githubRelease, 'qsoyq/cindy-timbre-plugin')
   assert.equal(manifest.settingsHtml, 'settings.html')
   assert.match(read(manifest.settingsHtml), /GitHub Release/)
@@ -356,11 +356,11 @@ test('storage errors do not lose scores, mismatch and discarded routes trigger w
 })
 
 function mockTasks(prefix, capsOverride = {}) {
-  const created = [], sent = [], cancelled = [], archived = []
+  const created = [], sent = [], cancelled = [], archived = [], setHiddenCalls = []
   const runs = new Map()
   const messagePages = new Map()
   return {
-    created, sent, cancelled, archived, runs, messagePages,
+    created, sent, cancelled, archived, setHiddenCalls, runs, messagePages,
     capabilities: async () => ({ sourceCallContext: true, remoteRoutes: true, hiddenTasks: true, ...capsOverride }),
     create: async args => {
       created.push(args)
@@ -384,7 +384,8 @@ function mockTasks(prefix, capsOverride = {}) {
       return pages[idx] || { items: [], nextCursor: null }
     },
     cancel: async args => { cancelled.push(args); return { ok: true } },
-    archive: async args => { archived.push(args); return { ok: true } }
+    archive: async args => { archived.push(args); return { ok: true } },
+    setHidden: async args => { setHiddenCalls.push(args); return { ok: true } }
   }
 }
 
@@ -587,6 +588,155 @@ test('dispatch failure revokes batch without resending', async () => {
   assert.equal((await c.call('timbre_batch', { action: 'start' })).status, 'dispatch_failed')
   assert.equal(attempts, 1)
   assert.equal((await c.call('timbre_batch', { action: 'status' })).status, 'dispatch_failed')
+})
+
+test('remote Codex batch inherits bypassPermissions without escalating non-bypass or local/non-Codex routes', async () => {
+  // 1. Remote Codex + parent bypassPermissions -> inherits bypassPermissions and stays hidden
+  const t1 = mockTasks('rc-bypass-')
+  const c1 = chat('rc-bypass', { tasks: t1 })
+  c1.runtime.permission_mode = 'bypassPermissions'
+  const s1 = await c1.call('timbre_batch', { action: 'start' })
+  assert.equal(s1.status, 'started')
+  assert.equal(s1.hidden, true)
+  assert.equal(s1.inherited_permission_mode, 'bypassPermissions')
+  assert.equal(t1.created.length, 3)
+  for (const created of t1.created) {
+    assert.equal(created.permissionMode, 'bypassPermissions')
+    assert.equal(created.hidden, true)
+  }
+
+  // 2. Local Codex + parent bypassPermissions -> does not pass permissionMode
+  const t2 = mockTasks('local-codex-')
+  const c2 = chat('local-codex', { tasks: t2 })
+  c2.runtime.permission_mode = 'bypassPermissions'
+  c2.runtime.effective.provider_device_id = 'local'
+  c2.runtime.route_source.provider_device_id = 'local'
+  const s2 = await c2.call('timbre_batch', { action: 'start' })
+  assert.equal(s2.status, 'started')
+  assert.equal(s2.hidden, true)
+  assert.equal(s2.inherited_permission_mode, undefined)
+  for (const created of t2.created) {
+    assert.equal(created.permissionMode, undefined)
+    assert.equal(created.hidden, true)
+  }
+
+  // 3. Remote Claude Code + parent bypassPermissions -> does not pass permissionMode
+  const t3 = mockTasks('remote-cc-')
+  const c3 = chat('remote-cc', { tasks: t3 })
+  c3.runtime.permission_mode = 'bypassPermissions'
+  c3.runtime.effective.harness = 'cc'
+  const s3 = await c3.call('timbre_batch', { action: 'start' })
+  assert.equal(s3.status, 'started')
+  assert.equal(s3.hidden, true)
+  assert.equal(s3.inherited_permission_mode, undefined)
+  for (const created of t3.created) {
+    assert.equal(created.permissionMode, undefined)
+    assert.equal(created.hidden, true)
+  }
+
+  // 4. Remote Codex + parent ask -> never escalates, stays visible (hidden=false) so permission prompts are actionable
+  const t4 = mockTasks('rc-ask-')
+  const cards4 = []
+  const c4 = chat('rc-ask', { tasks: t4, cards: cards4, locale: 'zh-CN' })
+  c4.runtime.permission_mode = 'ask'
+  const s4 = await c4.call('timbre_batch', { action: 'start' })
+  assert.equal(s4.status, 'started')
+  assert.equal(s4.hidden, false)
+  assert.equal(s4.inherited_permission_mode, undefined)
+  assert.match(s4.next, /visible in the sidebar/i)
+  assert.equal(cards4.length, 1)
+  assertSanitizerSafeCard(cards4[0])
+  assert.match(cards4[0].html, /保持可见/)
+  for (const created of t4.created) {
+    assert.equal(created.permissionMode, undefined)
+    assert.equal(created.hidden, undefined)
+  }
+})
+
+test('remote Codex permissionMode rejection falls back cleanly to visible tasks without escalating', async () => {
+  const t = mockTasks('rc-fallback-')
+  const rawCreate = t.create
+  let rejectedOnce = false
+  t.create = async args => {
+    if (args.permissionMode === 'bypassPermissions') {
+      rejectedOnce = true
+      const err = new Error('Requested permission exceeds plugin dispatch policy')
+      err.errorCode = 'PERMISSION_DENIED'
+      throw err
+    }
+    return rawCreate(args)
+  }
+  const c = chat('rc-fallback', { tasks: t })
+  c.runtime.permission_mode = 'bypassPermissions'
+  const s = await c.call('timbre_batch', { action: 'start' })
+  assert.equal(rejectedOnce, true)
+  assert.equal(s.status, 'started')
+  assert.equal(s.hidden, false)
+  assert.equal(s.inherited_permission_mode, undefined)
+  assert.equal(t.created.length, 3)
+  assert.match(t.created[0].requestKey, /-fallback$/)
+  for (const created of t.created) {
+    assert.equal(created.permissionMode, undefined)
+    assert.equal(created.hidden, undefined)
+  }
+})
+
+test('stalled hidden remote Codex children auto-reveal during poll and still archive on completion', async () => {
+  const t = mockTasks('rc-stall-')
+  const childRuntimes = new Map()
+  const cards = []
+  const c = chat('rc-stall', { tasks: t, childRuntimes, cards, locale: 'en-US' })
+  c.runtime.permission_mode = 'bypassPermissions'
+  const started = await c.call('timbre_batch', { action: 'start' })
+  assert.equal(started.status, 'started')
+  assert.equal(started.hidden, true)
+
+  const staleStartedAt = new Date(Date.now() - 60 * 1000).toISOString()
+  // Child 1 stalled with silent active start (>45s, last_activity_at=null), child 2 explicitly waiting-permission, child 3 freshly active
+  childRuntimes.set('rc-stall-1', makeRuntime('rc-stall-1', {
+    top: { active: true, phase: 'running', started_at: staleStartedAt, last_activity_at: null, last_route_change: null },
+    route_source: { model_group: null, managed_by: null }
+  }))
+  childRuntimes.set('rc-stall-2', makeRuntime('rc-stall-2', {
+    top: { active: true, phase: 'waiting-permission', started_at: new Date().toISOString(), last_activity_at: null, last_route_change: null },
+    route_source: { model_group: null, managed_by: null }
+  }))
+  childRuntimes.set('rc-stall-3', makeRuntime('rc-stall-3', {
+    top: { active: true, phase: 'running', started_at: new Date().toISOString(), last_activity_at: null, last_route_change: null },
+    route_source: { model_group: null, managed_by: null }
+  }))
+
+  const mid = await c.call('timbre_batch', { action: 'status' })
+  assert.equal(mid.status, 'running')
+  assert.equal(mid.hidden, false)
+  assert.equal(mid.stalled_samples, 2)
+  assert.equal(mid.revealed, true)
+  assert.match(mid.next, /remote permission prompt/i)
+  assert.deepEqual(t.setHiddenCalls.map(x => [x.taskId, x.hidden]), [
+    ['rc-stall-1', false],
+    ['rc-stall-2', false]
+  ])
+  const warnCard = cards.at(-1)
+  assertSanitizerSafeCard(warnCard)
+  assert.match(warnCard.html, /2 sampling task\(s\).*unhidden in the sidebar/i)
+
+  // Complete all 3 children -> originally hidden tasks should still be archived (autoArchive=true)
+  for (let i = 0; i < 3; i++) {
+    const taskId = 'rc-stall-' + (i + 1)
+    const count = Number(t.sent[i].text.match(/\b(29[2-9]|3[0-2]\d|33[0-2])\b/)[0])
+    childRuntimes.set(taskId, makeRuntime(taskId, {
+      top: { active: false, last_route_change: null },
+      route_source: { model_group: null, managed_by: null }
+    }))
+    t.runs.set('run-' + taskId, {
+      ...t.runs.get('run-' + taskId),
+      status: 'completed', outputMessageId: 'done-' + i, acceptedAt: 1000, completedAt: 2500
+    })
+    t.messagePages.set(taskId, [{ items: [{ id: 'done-' + i, role: 'assistant', content: fixture(count, i) }], nextCursor: null }])
+  }
+  const done = await c.call('timbre_batch', { action: 'status' })
+  assert.equal(done.status, 'scored')
+  assert.equal(t.archived.length, 3)
 })
 
 test('differential tokenizer check permits fixed overhead, rejects estimates and mismatches', async () => {
