@@ -206,6 +206,8 @@ async function main() {
         id: randomUUID(), mode: 'isolated',
         pinnedKey: params.pinnedKey, pinnedRoute: params.pinnedRoute,
         hidden: Boolean(params.hidden), autoArchive: Boolean(params.hidden),
+        visibleForPermission: Boolean(params.visibleForPermission),
+        cardCallId: null, cardFinalized: false,
         provider: params.provider,
         route, started: now, expires: now + batchLifetime,
         outputs: [null, null, null], questions, children, runs: null, result: null
@@ -220,18 +222,27 @@ async function main() {
       const batch = batches.get(session)
       if (!batch || batch.id !== params.id || batch.result) return { status: 'no_batch' }
       batch.runs = params.runs
+      if (typeof params.cardCallId === 'string' && params.cardCallId) batch.cardCallId = params.cardCallId
       extendBatchExpiry(batch, now)
       return { status: 'attached' }
     }
     if (method === 'batch_poll_state') {
       const batch = batches.get(session)
       if (!batch) return { status: 'no_batch' }
-      if (batch.result) return { status: 'done', id: batch.id, result: batch.result }
+      if (batch.result) return {
+        status: 'done', id: batch.id,
+        cardCallId: batch.cardCallId ?? null,
+        cardFinalized: Boolean(batch.cardFinalized),
+        result: batch.result
+      }
       extendBatchExpiry(batch, now)
       return {
         status: 'pending', id: batch.id, route: batch.route,
         pinnedKey: batch.pinnedKey, pinnedRoute: batch.pinnedRoute,
-        hidden: batch.hidden, autoArchive: batch.autoArchive, children: batch.children,
+        hidden: batch.hidden, autoArchive: batch.autoArchive,
+        visibleForPermission: batch.visibleForPermission,
+        cardCallId: batch.cardCallId ?? null,
+        children: batch.children,
         runs: (batch.runs || []).filter(r => !batch.outputs[r.index])
       }
     }
@@ -295,6 +306,7 @@ async function main() {
       if (!batch || batch.id !== params.id || !batch.result) return { status: 'no_batch' }
       if (params.history !== undefined) batch.result.history = params.history
       if (params.notified !== undefined) batch.result.notified = params.notified
+      if (params.cardFinalized === true) batch.cardFinalized = true
       delete batch.provider
       return batch.result
     }

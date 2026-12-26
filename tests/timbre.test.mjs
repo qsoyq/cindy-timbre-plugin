@@ -120,7 +120,7 @@ const fixture = (q, n) => Array.from({ length: q.expected_count ?? q }, (_, i) =
 
 test('manifest and both languages agree on tools, permissions and card capability', () => {
   assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler'])
-  assert.equal(manifest.version, '1.2.3')
+  assert.equal(manifest.version, '1.2.4')
   assert.equal(manifest.githubRelease, 'qsoyq/cindy-timbre-plugin')
   assert.equal(manifest.settingsHtml, 'settings.html')
   assert.match(read(manifest.settingsHtml), /GitHub Release/)
@@ -405,6 +405,9 @@ test('isolated plaintext batch pins concrete route without modelGroup, collects 
   assert.equal(t.sent.length, 3)
   assert.equal(cards.length, 1)
   assertSanitizerSafeCard(cards[0])
+  assert.equal(cards[0].state, 'working')
+  assert.equal(cards[0].sourceCallId, undefined)
+  const startCardCallId = cards[0].callId
 
   for (const [i, created] of t.created.entries()) {
     assert.equal(created.isolatedWorkspace, true)
@@ -447,6 +450,10 @@ test('isolated plaintext batch pins concrete route without modelGroup, collects 
   assert.equal(mid.total, 3)
   assert.equal(cards.length, 2)
   assertSanitizerSafeCard(cards[1])
+  assert.equal(cards[1].callId, startCardCallId)
+  assert.equal(cards[1].state, 'working')
+  assert.ok(cards[1].sourceCallId && cards[1].sourceCallId !== startCardCallId)
+  assert.match(cards[1].html, /1\/3/)
 
   // Child 2 completes with paginated messages, child 3 completes with plain string
   const c2Count = Number(t.sent[1].text.match(/\b(29[2-9]|3[0-2]\d|33[0-2])\b/)[0])
@@ -480,12 +487,16 @@ test('isolated plaintext batch pins concrete route without modelGroup, collects 
   assert.deepEqual(t.archived.map(a => a.taskId), ['child-1', 'child-2', 'child-3'])
   assert.equal(cards.length, 3)
   assertSanitizerSafeCard(cards[2])
+  assert.equal(cards[2].callId, startCardCallId)
+  assert.equal(cards[2].state, 'done')
+  assert.ok(cards[2].sourceCallId && cards[2].sourceCallId !== startCardCallId)
 
-  // Repeating status returns the exact same cached summary with history and never double-records
+  // Repeating status returns the exact same cached summary with history, never double-records and never re-emits a card
   const again = await batch('status')
   assert.equal(again.status, 'scored')
   assert.deepEqual(again.history, final.history)
   assert.equal((await c.call('timbre_history')).retained, 1)
+  assert.equal(cards.length, 3)
 })
 
 test('isolated batch falls back to visible tasks when host lacks hiddenTasks capability', async () => {
@@ -582,12 +593,72 @@ test('isolated batch discards on child route drift, last_route_change, duplicate
 
 test('dispatch failure revokes batch without resending', async () => {
   const t = mockTasks('failure-')
+  const cards = []
   let attempts = 0
   t.send = async () => { attempts++; throw Error('unknown') }
-  const c = chat('failure', { tasks: t })
+  const c = chat('failure', { tasks: t, cards })
   assert.equal((await c.call('timbre_batch', { action: 'start' })).status, 'dispatch_failed')
   assert.equal(attempts, 1)
+  assert.equal(cards.length, 0)
   assert.equal((await c.call('timbre_batch', { action: 'status' })).status, 'dispatch_failed')
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].state, 'done')
+  assert.equal(cards[0].sourceCallId, undefined)
+  assert.equal((await c.call('timbre_batch', { action: 'status' })).status, 'dispatch_failed')
+  assert.equal(cards.length, 1)
+})
+
+test('repeated isolated batch polls update one card in-place and subsequent batches open a fresh card', async () => {
+  const t = mockTasks('single-')
+  const childRuntimes = new Map()
+  const cards = []
+  const c = chat('single-card', { ...memory(), tasks: t, childRuntimes, cards })
+
+  assert.equal((await c.call('timbre_batch', { action: 'start' })).status, 'started')
+  const firstCardId = cards[0].callId
+  assert.equal(cards[0].state, 'working')
+  assert.match(cards[0].html, /0\/3/)
+
+  // Three consecutive 0/3 polls all update the same card slot instead of creating new cards
+  for (let p = 0; p < 3; p++) {
+    const res = await c.call('timbre_batch', { action: 'status' })
+    assert.equal(res.status, 'running')
+    assert.equal(res.completed, 0)
+  }
+  assert.equal(cards.length, 4)
+  for (let i = 1; i < cards.length; i++) {
+    assertSanitizerSafeCard(cards[i])
+    assert.equal(cards[i].callId, firstCardId)
+    assert.equal(cards[i].state, 'working')
+    assert.ok(cards[i].sourceCallId && cards[i].sourceCallId !== firstCardId)
+  }
+
+  // Complete all 3 tasks -> same card transitions to done
+  for (let i = 0; i < 3; i++) {
+    const taskId = 'single-' + (i + 1)
+    const cnt = Number(t.sent[i].text.match(/\b(29[2-9]|3[0-2]\d|33[0-2])\b/)[0])
+    childRuntimes.set(taskId, makeRuntime(taskId, {
+      top: { active: false, last_route_change: null },
+      route_source: { model_group: null, managed_by: null }
+    }))
+    t.runs.set('run-' + taskId, {
+      ...t.runs.get('run-' + taskId),
+      status: 'completed', outputMessageId: 's1-' + i, acceptedAt: 1000, completedAt: 3000
+    })
+    t.messagePages.set(taskId, [{ items: [{ id: 's1-' + i, role: 'assistant', content: fixture(cnt, i) }], nextCursor: null }])
+  }
+  assert.equal((await c.call('timbre_batch', { action: 'status' })).status, 'scored')
+  assert.equal(cards.length, 5)
+  assert.equal(cards[4].callId, firstCardId)
+  assert.equal(cards[4].state, 'done')
+  assert.ok(cards[4].sourceCallId && cards[4].sourceCallId !== firstCardId)
+
+  // Starting a second batch in the same session allocates a new card slot
+  assert.equal((await c.call('timbre_batch', { action: 'start' })).status, 'started')
+  assert.equal(cards.length, 6)
+  assert.equal(cards[5].state, 'working')
+  assert.equal(cards[5].sourceCallId, undefined)
+  assert.notEqual(cards[5].callId, firstCardId)
 })
 
 test('remote Codex batch inherits bypassPermissions without escalating non-bypass or local/non-Codex routes', async () => {
