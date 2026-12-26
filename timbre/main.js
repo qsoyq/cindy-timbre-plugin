@@ -214,14 +214,19 @@ function fmtPct(p) {
   return (p * 100).toFixed(1) + '%'
 }
 
-async function sendCard(callId, html, height) {
+async function sendCard(callId, html, height, options = {}) {
   if (!callId || !html) return
+  const state = options.state === 'working' ? 'working' : 'done'
+  const msg = {
+    type: 'card-update', callId, html,
+    height: Math.max(96, Math.min(600, Math.round(height || 220))),
+    v: 2, state
+  }
+  if (typeof options.sourceCallId === 'string' && options.sourceCallId && options.sourceCallId !== callId) {
+    msg.sourceCallId = options.sourceCallId
+  }
   try {
-    await cindy.send({
-      type: 'card-update', callId, html,
-      height: Math.max(96, Math.min(600, Math.round(height || 220))),
-      v: 2, state: 'done'
-    })
+    await cindy.send(msg)
   } catch { /* Optional card rendering must never block tool results. */ }
 }
 
@@ -300,7 +305,7 @@ function renderProgressCard(route, completed, total, hidden, lang, options = {})
     '</header>' +
     '<div style="font-size:12px;color:var(--text-secondary,#6b7280);margin-bottom:8px;">' + esc(sub) + '</div>' +
     '<div style="height:6px;border-radius:999px;background:var(--border-default,#e5e7eb);overflow:hidden;">' +
-      '<div style="height:100%;width:' + pct + '%;background:var(--accent,#2563eb);border-radius:999px;"></div>' +
+      '<div style="height:100%;width:' + pct + '%;background:var(--accent,#2563eb);border-radius:999px;transition:width 0.3s ease;"></div>' +
     '</div>' +
     '<footer style="margin-top:8px;font-size:11px;color:' + footerColor + ';">' +
       esc(footerText) +
@@ -467,9 +472,13 @@ async function pollBatch(session, callId, request) {
     const state = await request('batch_poll_state')
     if (state.status === 'no_batch') return { status: 'no_batch' }
     if (state.status === 'done') {
-      const lang = await getLocale()
-      const card = renderResultCard(state.result, lang)
-      await sendCard(callId, card.html, card.height)
+      if (!state.cardFinalized) {
+        const lang = await getLocale()
+        const card = renderResultCard(state.result, lang)
+        const targetCallId = state.cardCallId || callId
+        await sendCard(targetCallId, card.html, card.height, { state: 'done', sourceCallId: callId })
+        try { await request('batch_set_meta', { id: state.id, cardFinalized: true }) } catch {}
+      }
       return state.result
     }
 
@@ -549,18 +558,20 @@ async function pollBatch(session, callId, request) {
         catch { finalResult.history = { saved: false, reason: 'HISTORY_UNAVAILABLE' } }
       }
       await notify(finalResult)
+      const lang = await getLocale()
+      const card = renderResultCard(finalResult, lang)
+      const targetCallId = state.cardCallId || callId
+      await sendCard(targetCallId, card.html, card.height, { state: 'done', sourceCallId: callId })
       try {
         await request('batch_set_meta', {
           id: state.id,
           history: finalResult.history,
-          notified: finalResult.notified
+          notified: finalResult.notified,
+          cardFinalized: true
         })
       } catch {}
       const remaining = (state.runs || []).filter(r => !terminalRunIds.has(r.runId))
       await cleanupChildren(state.children, remaining, state.autoArchive ?? state.hidden)
-      const lang = await getLocale()
-      const card = renderResultCard(finalResult, lang)
-      await sendCard(callId, card.html, card.height)
       return finalResult
     }
 
@@ -572,9 +583,10 @@ async function pollBatch(session, callId, request) {
     const lang = await getLocale()
     const card = renderProgressCard(
       state.route, statusObj.completed ?? 0, statusObj.total ?? 3, effectiveHidden, lang,
-      { stalled: stalledCount, revealed: revealedNow }
+      { stalled: stalledCount, revealed: revealedNow, visibleForPermission: state.visibleForPermission }
     )
-    await sendCard(callId, card.html, card.height)
+    const targetCallId = state.cardCallId || callId
+    await sendCard(targetCallId, card.html, card.height, { state: 'working', sourceCallId: callId })
     return {
       ...statusObj,
       ...(stalledCount > 0 ? { stalled_samples: stalledCount } : {}),
@@ -658,7 +670,7 @@ async function isolated(action, session, callId, request, runtime, snap) {
       tasks.push(created)
     }
     batch = await request('batch_begin', {
-      pinnedKey: snap.pinnedKey, pinnedRoute: route, hidden,
+      pinnedKey: snap.pinnedKey, pinnedRoute: route, hidden, visibleForPermission,
       provider: snap.provider, children: tasks.map(t => t.taskId)
     })
     if (batch.status !== 'ready') return batch
@@ -672,10 +684,10 @@ async function isolated(action, session, callId, request, runtime, snap) {
       if (!run?.runId) throw Error('DISPATCH_UNKNOWN')
       sentRuns.push({ index: i, taskId: task.taskId, runId: run.runId, sentAt })
     }
-    await request('batch_attach_runs', { id: batch.id, runs: sentRuns })
+    await request('batch_attach_runs', { id: batch.id, runs: sentRuns, cardCallId: callId })
     const lang = await getLocale()
     const card = renderProgressCard(snap.route, 0, 3, hidden, lang, { visibleForPermission })
-    await sendCard(callId, card.html, card.height)
+    await sendCard(callId, card.html, card.height, { state: 'working' })
     return {
       status: 'started', total: 3, hidden,
       ...(useBypass ? { inherited_permission_mode: 'bypassPermissions' } : {}),
