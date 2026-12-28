@@ -14,8 +14,9 @@ const worker = spawn(process.execPath, ['timbre/' + manifest.node.entry], {
 const lines = createInterface({ input: worker.stdout })
 after(() => { worker.stdin.end(); worker.kill() })
 let serial = 0
+const BACKGROUND_RPC_METHODS = new Set(['monitor_challenges', 'monitor_score', 'evaluate_anomaly', 'provider_alias'])
 async function rpc({ method, params, callId, cancelWithCall }) {
-  assert.ok(callId && cancelWithCall)
+  if (!BACKGROUND_RPC_METHODS.has(method)) assert.ok(callId && cancelWithCall)
   const id = ++serial
   const next = once(lines, 'line')
   worker.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
@@ -75,10 +76,16 @@ function chat(id, env = {}) {
   const runtime = makeRuntime(id)
   const childRuntimes = env.childRuntimes || new Map()
   const cards = env.cards || []
+  const routineRequests = env.routineRequests || []
+  const mem = env.fetch ? null : memory()
   const cindy = {
     host: {
       call: async (server, tool, args) => {
         if (server === 'cindy_scheduler') return env.scheduler(tool, args)
+        if (server === 'cindy_helper' && tool === 'get_provider_group') {
+          if (typeof env.getProviderGroup === 'function') return env.getProviderGroup(args)
+          return { isError: true, content: [{ type: 'text', text: '{}' }] }
+        }
         assert.deepEqual([server, tool], ['cindy_helper', 'get_session_runtime'])
         if (args.session_id === id) {
           return { isError: denied, content: [{ type: 'text', text: JSON.stringify(runtime) }] }
@@ -95,10 +102,23 @@ function chat(id, env = {}) {
     send: msg => {
       if (msg.type === 'notify') { env.notifications?.push(msg); return { ok: true } }
       if (msg.type === 'card-update') { cards.push(msg); return { ok: true } }
+      if (msg.type === 'routine-request') { routineRequests.push(msg); return { ok: true, accepted: 1, duplicate: false } }
       response = msg
     }
   }
-  vm.runInNewContext(read(manifest.entry), { cindy, TextEncoder, fetch: env.fetch ?? memory().fetch })
+  const sandbox = {
+    cindy,
+    TextEncoder,
+    fetch: env.fetch ?? mem.fetch,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    __TIMBRE_SKIP_BOOT__: env.boot === true ? false : true,
+    __TIMBRE_EXPORT_INTERNALS__: env.exportInternals === true,
+    __TIMBRE_TEST_POLL_MS__: env.pollMs ?? 0
+  }
+  vm.runInNewContext(read(manifest.entry), sandbox)
   let callSeq = 0
   async function call(tool, args = {}) {
     response = null
@@ -108,7 +128,8 @@ function chat(id, env = {}) {
     return JSON.parse(JSON.stringify(response.ok ? response.result : response))
   }
   return {
-    runtime, cards, childRuntimes, call, deny: () => { denied = true },
+    runtime, cards, childRuntimes, routineRequests, internals: sandbox.__TIMBRE_INTERNALS__,
+    mem, call, deny: () => { denied = true },
     start: () => call('timbre_start'),
     submit: (q, answer) => call('timbre_submit', { challenge_id: q.challenge_id, answer })
   }
@@ -119,11 +140,15 @@ const fixture = (q, n) => Array.from({ length: q.expected_count ?? q }, (_, i) =
   1 + (i * 47 + i * i * 11 + n * 67) % 120 + (i % 2 ? 200 : 0)).join(',')
 
 test('manifest and both languages agree on tools, permissions and card capability', () => {
-  assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler'])
-  assert.equal(manifest.version, '1.2.4')
+  assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler', 'usage'])
+  assert.equal(manifest.version, '1.3.0')
+  assert.equal(manifest.launch, 'resident')
   assert.equal(manifest.githubRelease, 'qsoyq/cindy-timbre-plugin')
   assert.equal(manifest.settingsHtml, 'settings.html')
   assert.match(read(manifest.settingsHtml), /GitHub Release/)
+  assert.match(read(manifest.settingsHtml), /<script src="\/settings\.js"><\/script>/)
+  assert.doesNotMatch(read(manifest.settingsHtml), /<script[^>]*>[\s\S]+<\/script>/)
+  assert.ok(read('settings.js').length > 200)
   assert.equal(manifest.minCindyVersion, '0.1.150')
   assert.equal(manifest.agent.tasks, true)
   assert.equal(manifest.agent.hiddenTasks, true)
@@ -131,7 +156,12 @@ test('manifest and both languages agree on tools, permissions and card capabilit
   assert.equal(manifest.notify, true)
   assert.equal(manifest.sessionContext, true)
   assert.equal(manifest.network, undefined)
+  assert.deepEqual(
+    manifest.routineEvents.events.map(e => e.type),
+    ['timbre.anomaly', 'timbre.recovered', 'timbre.stalled', 'timbre.run_completed']
+  )
   assert.ok(!manifest.tools.some(t => t.name === 'timbre_sample'))
+  assert.ok(manifest.tools.some(t => t.name === 'timbre_monitor'))
   assert.equal(manifest.tools.find(t => t.name === 'timbre_submit').parameters.properties.answer.maxLength, 12000)
   assert.ok(readFileSync('timbre/' + manifest.icon).length < 180 * 1024)
   for (const locale of ['zh-CN', 'en']) {
@@ -841,4 +871,413 @@ test('schedule requires explicit input and uses the actual host envelope, withou
   assert.equal(calls[0].args.silentWhenIdle, true)
   assert.equal((await c.call('timbre_schedule', args)).status, 'schedule_unconfirmed')
   assert.equal(calls.length, 2)
+})
+
+test('monitor cron parser and timezone matcher validate syntax and fire once per slot', async () => {
+  const c = chat('cron-test', { exportInternals: true })
+  const { parseCron, validateTimezone, getZonedParts, cronMatches } = c.internals
+
+  assert.equal(parseCron('invalid'), null)
+  assert.equal(parseCron('60 * * * *'), null)
+  assert.equal(parseCron('0 24 * * *'), null)
+  assert.equal(validateTimezone('Asia/Shanghai'), true)
+  assert.equal(validateTimezone('Not/A_Zone'), false)
+
+  const hourly = parseCron('0 * * * *')
+  const shanghaiParts = getZonedParts(new Date('2026-12-28T01:00:15Z'), 'Asia/Shanghai') // 09:00 CST
+  assert.equal(shanghaiParts.hour, 9)
+  assert.equal(shanghaiParts.minute, 0)
+  assert.equal(cronMatches(hourly, shanghaiParts), true)
+
+  const stepCron = parseCron('*/15 9-17 * * 1-5')
+  assert.equal(cronMatches(stepCron, getZonedParts(new Date('2026-12-28T01:30:00Z'), 'Asia/Shanghai')), true) // Mon 09:30
+  assert.equal(cronMatches(stepCron, getZonedParts(new Date('2026-12-28T01:31:00Z'), 'Asia/Shanghai')), false)
+  assert.equal(cronMatches(stepCron, getZonedParts(new Date('2026-12-27T01:30:00Z'), 'Asia/Shanghai')), false) // Sun
+
+  assert.equal((await c.call('timbre_monitor', { action: 'configure', cron: 'bad cron' })).errorCode, 'INVALID_REQUEST')
+  assert.equal((await c.call('timbre_monitor', { action: 'configure', timezone: 'Bad/TZ' })).errorCode, 'INVALID_REQUEST')
+})
+
+test('monitor target matrix snapshots current chat cleanly, expands provider groups and deduplicates routes', async () => {
+  const cards = []
+  const c = chat('matrix', {
+    cards,
+    exportInternals: true,
+    getProviderGroup: async args => {
+      if (args.providerId === 'grp-codex') {
+        return {
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              name: 'Codex Pool',
+              members: [
+                { memberId: 'm1', providerId: 'secret-provider', deviceId: 'share:secret-device', providerName: 'SG-1', paused: false },
+                { memberId: 'm2', providerId: 'prov-tokyo', deviceId: 'dev-jp', providerName: 'JP-1', paused: false },
+                { memberId: 'm3', providerId: 'prov-paused', deviceId: 'dev-us', providerName: 'US-Paused', paused: true },
+                { memberId: 'm4', providerId: 'prov-tokyo', deviceId: 'dev-jp', providerName: 'JP-Dup', paused: false }
+              ]
+            })
+          }]
+        }
+      }
+      return { isError: true, content: [{ type: 'text', text: '{}' }] }
+    }
+  })
+
+  // Snapshot active chat route without leaking secret-* into response or card
+  const added = await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    from_current_session: true,
+    target: { id: 'current-chat', label: 'Primary Route' }
+  })
+  assert.equal(added.status, 'target_saved')
+  assert.equal(added.target_id, 'current-chat')
+  assert.equal(added.monitor.targets.length, 1)
+  assert.equal(added.monitor.targets[0].remote, true)
+  assert.ok(added.monitor.targets[0].provider_alias)
+
+  // Add a provider_group target + a broken group target
+  await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    target: {
+      id: 'codex-pool',
+      label: 'Codex Pool',
+      kind: 'provider_group',
+      group: { providerId: 'grp-codex', agentKind: 'codex', model: 'model-a', effort: 'high', fastMode: false }
+    }
+  })
+  await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    target: {
+      id: 'missing-pool',
+      label: 'Missing Pool',
+      kind: 'provider_group',
+      group: { providerId: 'grp-missing', agentKind: 'codex', model: 'model-a' }
+    }
+  })
+
+  const status = await c.call('timbre_monitor', { action: 'status' })
+  assert.equal(status.targets.length, 3)
+  assert.equal(cards.length, 1)
+  assertSanitizerSafeCard(cards[0])
+
+  const storedTargets = c.mem.read().monitor.targets
+  const expanded = await c.internals.expandMonitorTargets(storedTargets)
+  // m1 duplicates current-chat, m3 is paused, m4 duplicates m2 -> only 2 unique concrete routes!
+  assert.equal(expanded.items.length, 2)
+  assert.equal(expanded.dedupedCount, 2)
+  assert.equal(expanded.warnings.length, 1)
+  assert.equal(expanded.warnings[0].target_id, 'missing-pool')
+  assert.equal(expanded.warnings[0].reason, 'provider_group_unavailable')
+})
+
+test('two-stage anomaly evaluator handles hard anomalies, sibling tolerance, baseline drift, foreign surge and untracked models', async () => {
+  const baseScored = {
+    status: 'scored',
+    probability: 0.85,
+    declared_probability: 0.85,
+    declared_rank: 1,
+    declared_family: 'Claude',
+    bank: { matched_model_id: 'claude-opus-4.6', exact_id_in_bank: true },
+    route: { model: 'claude-opus-4.6' },
+    candidates: [
+      { id: 'claude-opus-4.6', family: 'Claude', probability: 0.85 },
+      { id: 'claude-opus-4.5', family: 'Claude', probability: 0.10 },
+      { id: 'gpt-4o', family: 'OpenAI', probability: 0.05 }
+    ]
+  }
+
+  const evalRpc = async (result, rules = {}, baseline = { count: 0, meanProb: null }) =>
+    (await rpc({ method: 'evaluate_anomaly', params: { result, rules, baseline } })).result
+
+  // 1. Healthy
+  assert.equal((await evalRpc(baseScored)).verdict, 'ok')
+
+  // 2. Hard anomaly: non-sibling Top1 differs
+  const swapped = {
+    ...baseScored,
+    declared_probability: 0.08,
+    declared_rank: 3,
+    candidates: [
+      { id: 'gpt-4o', family: 'OpenAI', probability: 0.78 },
+      { id: 'claude-opus-4.6', family: 'Claude', probability: 0.08 }
+    ]
+  }
+  const hard = await evalRpc(swapped)
+  assert.equal(hard.verdict, 'anomaly')
+  assert.equal(hard.severity, 'critical')
+  assert.ok(hard.reasons.includes('top_candidate_differs'))
+
+  // 3. Stage 2 grey_zone: sibling split within configured siblingGroups (no false critical alert)
+  const siblingSplit = {
+    ...baseScored,
+    declared_probability: 0.42,
+    declared_rank: 2,
+    candidates: [
+      { id: 'claude-opus-4.5', family: 'Claude', probability: 0.48 },
+      { id: 'claude-opus-4.6', family: 'Claude', probability: 0.42 },
+      { id: 'gpt-4o', family: 'OpenAI', probability: 0.05 }
+    ]
+  }
+  const sibEval = await evalRpc(siblingSplit, {
+    minDeclaredProbability: 0.5,
+    siblingGroups: [['claude-opus-4.6', 'claude-opus-4.5']]
+  })
+  assert.equal(sibEval.verdict, 'grey_zone')
+  assert.equal(sibEval.severity, 'warning')
+  assert.deepEqual(sibEval.reasons, ['sibling_split'])
+
+  // 4. Stage 2 grey_zone: baseline drop + foreign runner-up surge while declared still Top1
+  const drifting = {
+    ...baseScored,
+    declared_probability: 0.58,
+    candidates: [
+      { id: 'claude-opus-4.6', family: 'Claude', probability: 0.58 },
+      { id: 'gpt-4o', family: 'OpenAI', probability: 0.28 }
+    ]
+  }
+  const driftEval = await evalRpc(
+    drifting,
+    { minDeclaredProbability: 0.5, baselineDropThreshold: 0.25, foreignRunnerUpThreshold: 0.2 },
+    { count: 5, meanProb: 0.88 }
+  )
+  assert.equal(driftEval.verdict, 'grey_zone')
+  assert.ok(driftEval.reasons.includes('baseline_drop'))
+  assert.ok(driftEval.reasons.includes('foreign_candidate_surge'))
+
+  // 5. Hard operational failures
+  assert.equal((await evalRpc({ status: 'target_timeout' })).reasons[0], 'target_timeout')
+  assert.equal((await evalRpc({ status: 'route_or_turn_changed' })).reasons[0], 'route_drift')
+
+  // 6. Out-of-bank declared model is untracked (no false positive)
+  const unknown = { ...baseScored, bank: { matched_model_id: null, exact_id_in_bank: false }, route: { model: 'custom/my-model' } }
+  assert.equal((await evalRpc(unknown)).verdict, 'untracked')
+})
+
+test('background monitor runs end-to-end with confirmRounds, cooldown, recovery, grey-zone re-probe and routineEvents', async () => {
+  const notifications = []
+  const routineRequests = []
+  const childRuntimes = new Map()
+  let taskSeq = 0
+
+  // Helper to build a self-completing tasks mock where every created task completes cleanly
+  let currentDeclaredModel = 'claude-opus-4.6'
+  let answerMode = 'deterministic' // 'deterministic' | 'fail'
+  const archived = []
+  const cancelled = []
+  const createdTasks = []
+
+  const tasksMock = {
+    capabilities: async () => ({ sourceCallContext: true, remoteRoutes: true, hiddenTasks: true }),
+    create: async opts => {
+      const taskId = 'mon-task-' + (++taskSeq)
+      createdTasks.push({ taskId, ...opts })
+      childRuntimes.set(taskId, makeRuntime(taskId, {
+        effective: {
+          model: opts.route.model,
+          provider_id: opts.route.providerId,
+          provider_device_id: opts.route.agentDeviceId || 'local',
+          harness: opts.route.agentKind,
+          effort: opts.route.effort,
+          fast: opts.route.fastMode
+        },
+        route_source: { kind: 'local', model_group: null, managed_by: null },
+        top: { active: false, last_route_change: null }
+      }))
+      return { taskId, revision: 1, hidden: Boolean(opts.hidden), resolvedConfig: opts.route }
+    },
+    send: async opts => {
+      const runId = 'run-' + opts.taskId
+      const countMatch = opts.text.match(/\b(29[2-9]|3[0-2]\d|33[0-2])\b/)
+      const count = countMatch ? Number(countMatch[0]) : 300
+      tasksMock._runs.set(runId, { taskId: opts.taskId, count, idx: (taskSeq - 1) % 3 })
+      return { runId }
+    },
+    getRun: async ({ runId }) => {
+      const r = tasksMock._runs.get(runId)
+      if (answerMode === 'fail') return { runId, status: 'failed' }
+      return { runId, status: 'completed', outputMessageId: 'msg-' + runId, acceptedAt: 1000, completedAt: 1500 }
+    },
+    readMessages: async ({ taskId }) => {
+      const entry = [...tasksMock._runs.values()].find(x => x.taskId === taskId)
+      return { items: [{ id: 'msg-run-' + taskId, role: 'assistant', content: fixture(entry.count, entry.idx) }], nextCursor: null }
+    },
+    cancel: async ({ runId }) => { cancelled.push(runId); return { ok: true } },
+    archive: async ({ taskId }) => { archived.push(taskId); return { ok: true } },
+    _runs: new Map()
+  }
+
+  const c = chat('mon-e2e', {
+    tasks: tasksMock,
+    childRuntimes,
+    notifications,
+    routineRequests,
+    exportInternals: true,
+    pollMs: 0
+  })
+
+  // First figure out which bank model our deterministic fixture maps to so we can test both match & mismatch!
+  const probeTarget = {
+    id: 't1',
+    label: 'Target Alpha',
+    kind: 'route',
+    route: { agentKind: 'codex', providerId: 'prov-alpha', model: currentDeclaredModel, effort: 'high', fastMode: false }
+  }
+  await c.call('timbre_monitor', { action: 'upsert_target', target: probeTarget })
+  await c.call('timbre_monitor', {
+    action: 'configure',
+    enabled: true,
+    cron: '0 * * * *',
+    timezone: 'UTC',
+    rules: { confirmRounds: 2, cooldownMinutes: 120, minDeclaredProbability: 0.5 }
+  })
+
+  // Round 1 (abnormal because fixture won't match claude-opus-4.6): consecutive=1 < confirmRounds=2 -> NO alert yet
+  const r1Start = await c.internals.startMonitorRound({ trigger: 'manual' })
+  assert.equal(r1Start.status, 'started')
+  const r1 = await c.internals.getActiveMonitorRun().promise
+  assert.equal(r1.status, 'succeeded')
+  assert.equal(r1.targets.length, 1)
+  assert.equal(r1.targets[0].verdict, 'anomaly')
+  assert.equal(r1.targets[0].alerted, false)
+  assert.equal(r1.targets[0].consecutive_failures, 1)
+  assert.equal(archived.length, 3)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.anomaly').length, 0)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.run_completed').length, 1)
+
+  // Round 2 (2nd consecutive anomaly): confirms & emits timbre.anomaly + desktop notify!
+  const r2Start = await c.internals.startMonitorRound({ trigger: 'manual' })
+  assert.equal(r2Start.status, 'started')
+  const r2 = await c.internals.getActiveMonitorRun().promise
+  assert.equal(r2.targets[0].alerted, true)
+  assert.equal(r2.targets[0].consecutive_failures, 2)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.anomaly').length, 1)
+  assert.equal(notifications.length, 1)
+
+  // Round 3 (within 120m cooldown): suppressed (no duplicate alert)
+  await c.internals.startMonitorRound({ trigger: 'manual' })
+  const r3 = await c.internals.getActiveMonitorRun().promise
+  assert.equal(r3.targets[0].alerted, false)
+  assert.equal(r3.targets[0].consecutive_failures, 3)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.anomaly').length, 1)
+
+  // Round 4: switch target model to the exact top1 candidate from r1 so it recovers -> emits timbre.recovered!
+  const matchedModel = r1.targets[0].top1
+  assert.ok(matchedModel)
+  await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    target: { ...probeTarget, route: { ...probeTarget.route, model: matchedModel } }
+  })
+  await c.call('timbre_monitor', {
+    action: 'configure',
+    rules: { confirmRounds: 2, cooldownMinutes: 120, minDeclaredProbability: 0.01, foreignRunnerUpThreshold: 0.99 }
+  })
+  await c.internals.startMonitorRound({ trigger: 'manual' })
+  const r4 = await c.internals.getActiveMonitorRun().promise
+  assert.equal(r4.targets[0].verdict, 'ok')
+  assert.equal(r4.targets[0].recovered, true)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.recovered').length, 1)
+
+  // Re-probe test: configure sibling group so Top1 is a sibling -> grey_zone triggers automatic 2nd batch!
+  const beforeCreates = createdTasks.length
+  await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    target: { ...probeTarget, route: { ...probeTarget.route, model: 'claude-opus-4.6' } }
+  })
+  await c.call('timbre_monitor', {
+    action: 'configure',
+    rules: {
+      confirmRounds: 1,
+      cooldownMinutes: 0,
+      minDeclaredProbability: 0.01,
+      reprobeOnGreyZone: true,
+      siblingGroups: [['claude-opus-4.6', matchedModel]]
+    }
+  })
+  await c.internals.startMonitorRound({ trigger: 'manual' })
+  const r5 = await c.internals.getActiveMonitorRun().promise
+  assert.equal(r5.targets[0].verdict, 'grey_zone')
+  assert.equal(r5.targets[0].reprobed, true)
+  assert.equal(createdTasks.length - beforeCreates, 6) // 3 initial + 3 re-probe!
+})
+
+test('watchdog handles target timeouts with cleanup, stale-window alerts, and boot recovery of interrupted runs', async () => {
+  const notifications = []
+  const routineRequests = []
+  const archived = []
+  const cancelled = []
+  let seq = 0
+
+  const hangingTasks = {
+    capabilities: async () => ({ sourceCallContext: true, remoteRoutes: true, hiddenTasks: true }),
+    create: async opts => ({ taskId: 'hang-' + (++seq), revision: 1, hidden: Boolean(opts.hidden), resolvedConfig: opts.route }),
+    send: async opts => ({ runId: 'hrun-' + opts.taskId }),
+    getRun: async ({ runId }) => ({ runId, status: 'running' }),
+    readMessages: async () => ({ items: [], nextCursor: null }),
+    cancel: async ({ runId }) => { cancelled.push(runId); return { ok: true } },
+    archive: async ({ taskId }) => { archived.push(taskId); return { ok: true } }
+  }
+
+  const mem = memory()
+  const c = chat('wd-test', {
+    fetch: mem.fetch,
+    tasks: hangingTasks,
+    notifications,
+    routineRequests,
+    exportInternals: true,
+    pollMs: 5
+  })
+
+  await c.call('timbre_monitor', {
+    action: 'upsert_target',
+    target: { id: 'slow', label: 'Slow Target', kind: 'route', route: { agentKind: 'codex', providerId: 'prov-slow', model: 'gpt-4o' } }
+  })
+  await c.call('timbre_monitor', {
+    action: 'configure',
+    enabled: true,
+    target_timeout_ms: 1000,
+    round_timeout_ms: 5000,
+    stale_window_minutes: 60,
+    rules: { confirmRounds: 1, cooldownMinutes: 0 }
+  })
+
+  // Override targetTimeoutMs in KV to 25ms for fast deterministic timeout verification
+  const st = mem.read()
+  st.monitor.targetTimeoutMs = 25
+  await mem.fetch('/kv', { method: 'PUT', body: JSON.stringify(st) })
+
+  await c.internals.startMonitorRound({ trigger: 'manual' })
+  const timed = await c.internals.getActiveMonitorRun().promise
+  assert.equal(timed.status, 'failed')
+  assert.equal(timed.targets[0].status, 'target_timeout')
+  assert.equal(timed.targets[0].verdict, 'anomaly')
+  assert.equal(cancelled.length, 3)
+  assert.equal(archived.length, 3)
+
+  // Stale-window watchdog detection (simulate 2 hours elapsed since lastCompletedAt)
+  const st2 = mem.read()
+  st2.monitor.watchdog.lastCompletedAt = new Date(Date.now() - 120 * 60 * 1000).toISOString()
+  st2.monitor.watchdog.lastStalledAlertAt = null
+  await mem.fetch('/kv', { method: 'PUT', body: JSON.stringify(st2) })
+
+  const wd1 = await c.internals.checkWatchdog(Date.now())
+  assert.equal(wd1.stalled, true)
+  assert.equal(routineRequests.filter(x => x.event?.type === 'timbre.stalled').length, 1)
+  // Immediate second check suppressed by staleWindow cooldown
+  const wd2 = await c.internals.checkWatchdog(Date.now())
+  assert.equal(wd2.stalled, false)
+
+  // Simulate leftover 'running' run before restart -> boot recovery marks it interrupted & reports listening
+  const st3 = mem.read()
+  st3.monitor.runs.push({ id: 'leftover', status: 'running', started_at: new Date().toISOString(), targets: [] })
+  st3.monitor.watchdog.status = 'running'
+  await mem.fetch('/kv', { method: 'PUT', body: JSON.stringify(st3) })
+
+  const bootEvents = []
+  chat('wd-boot', { fetch: mem.fetch, routineRequests: bootEvents, boot: true })
+  await new Promise(r => setTimeout(r, 30))
+  const afterBoot = mem.read()
+  assert.equal(afterBoot.monitor.runs.find(r => r.id === 'leftover').status, 'interrupted')
+  assert.equal(bootEvents.some(e => e.action === 'status' && e.status === 'listening'), true)
 })

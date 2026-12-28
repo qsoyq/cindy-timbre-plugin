@@ -5,9 +5,230 @@
 <meta name="color-scheme" content="light dark">
 <title>听弦 · Timbre</title>
 <style>
-  body { margin: 0; font: 14px/1.6 system-ui, sans-serif; background: transparent; }
-  p { margin: 0 0 .6em; }
+  *, *::before, *::after { box-sizing: border-box; min-width: 0; }
+  body {
+    margin: 0;
+    padding: 4px 2px 8px;
+    font: 13px/1.5 system-ui, -apple-system, sans-serif;
+    color: var(--text-primary, #18181b);
+    background: transparent;
+  }
+  .section {
+    border: 1px solid var(--border-default, #e5e7eb);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+    background: var(--surface, transparent);
+  }
+  .section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
+  .muted { color: var(--text-secondary, #6b7280); font-size: 12px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(107, 114, 128, 0.14);
+    color: var(--text-secondary, #6b7280);
+  }
+  .badge.ok { background: rgba(16, 185, 129, 0.14); color: #059669; }
+  .badge.warn { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+  .badge.err { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+  .badge.info { background: rgba(37, 99, 235, 0.14); color: var(--accent, #2563eb); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+  }
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+  }
+  label.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-default, #d4d4d8);
+    background: var(--bg-secondary, transparent);
+    color: inherit;
+    font: inherit;
+  }
+  textarea { resize: vertical; min-height: 54px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button {
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border-default, #d4d4d8);
+    background: var(--bg-secondary, transparent);
+    color: inherit;
+    font: 12.5px/1.2 system-ui, sans-serif;
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--accent, #2563eb);
+    border-color: var(--accent, #2563eb);
+    color: #fff;
+  }
+  button.danger { color: #dc2626; border-color: rgba(239, 68, 68, 0.35); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .target-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--bg-secondary, rgba(127, 127, 127, 0.06));
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+  .target-meta { font-size: 11.5px; color: var(--text-secondary, #6b7280); word-break: break-all; }
+  .status-msg { font-size: 12px; min-height: 18px; margin-top: 6px; }
+  .status-msg.err { color: #dc2626; }
+  .status-msg.ok { color: #059669; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; font-size: 12.5px; font-weight: 500; }
 </style>
-<p>在本页的 GitHub Release 区域检查更新，核对版本后确认安装。更新前请等待正在进行的采样完成。</p>
-<p lang="en">Check for updates in the GitHub Release section on this page. Let active samples finish before confirming the update.</p>
+
+<div class="section">
+  <div class="section-head">
+    <h2 data-i18n="monitorTitle">多目标路由巡检</h2>
+    <span id="statusBadge" class="badge">加载中</span>
+  </div>
+  <div class="row" style="margin-bottom:8px;">
+    <label class="check"><input id="enabled" type="checkbox"> <span data-i18n="enableMonitor">开启内置后台定时巡检</span></label>
+    <label class="check"><input id="notifyDesktop" type="checkbox"> <span data-i18n="notifyDesktop">异常时桌面提醒</span></label>
+    <label class="check"><input id="emitEvents" type="checkbox"> <span data-i18n="emitEvents">发布插件事件（供自动化订阅）</span></label>
+  </div>
+  <div class="grid">
+    <label class="field">
+      <span data-i18n="cronLabel">Cron（5 段）</span>
+      <input id="cron" type="text" placeholder="0 * * * *">
+    </label>
+    <label class="field">
+      <span data-i18n="tzLabel">时区（IANA）</span>
+      <input id="timezone" type="text" placeholder="Asia/Shanghai">
+    </label>
+    <label class="field">
+      <span data-i18n="staleLabel">停更自检窗口（分钟，0 关闭）</span>
+      <input id="staleWindow" type="number" min="0" max="1440">
+    </label>
+    <label class="field">
+      <span data-i18n="concurrencyLabel">目标并发数（1–2）</span>
+      <select id="concurrency">
+        <option value="1">1 (串行)</option>
+        <option value="2">2</option>
+      </select>
+    </label>
+  </div>
+  <div class="row" style="margin-top:10px;">
+    <button id="saveBtn" class="primary" type="button" data-i18n="save">保存配置</button>
+    <button id="runNowBtn" type="button" data-i18n="runNow">立即巡检一次</button>
+    <button id="cancelBtn" type="button" style="display:none;" data-i18n="cancelRun">中止当前巡检</button>
+  </div>
+  <div id="statusMsg" class="status-msg muted"></div>
+</div>
+
+<div class="section">
+  <div class="section-head">
+    <h2 data-i18n="targetsTitle">监测目标清单</h2>
+    <div class="row">
+      <button id="addRouteBtn" type="button" data-i18n="addRoute">选择模型路由</button>
+    </div>
+  </div>
+  <div id="targetsList"></div>
+  <details>
+    <summary data-i18n="addGroupSummary">添加供应组展开目标（高级）</summary>
+    <div class="grid" style="margin-top:8px;">
+      <label class="field"><span data-i18n="groupLabel">显示名称</span><input id="gLabel" type="text" placeholder="Codex Group"></label>
+      <label class="field"><span data-i18n="groupProvider">供应组 providerId</span><input id="gProvider" type="text" placeholder="provider-group-id"></label>
+      <label class="field"><span data-i18n="groupEngine">引擎</span>
+        <select id="gHarness">
+          <option value="codex">codex</option>
+          <option value="cc">claude-code</option>
+          <option value="pi">pi</option>
+          <option value="acp">acp</option>
+        </select>
+      </label>
+      <label class="field"><span data-i18n="groupModel">模型 ID</span><input id="gModel" type="text" placeholder="model-id"></label>
+      <label class="field"><span data-i18n="groupEffort">推理强度（可选）</span><input id="gEffort" type="text" placeholder="high"></label>
+      <label class="field"><span data-i18n="groupDevice">设备 ID（可选）</span><input id="gDevice" type="text" placeholder="local"></label>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <label class="check"><input id="gFast" type="checkbox"> <span>Fast</span></label>
+      <button id="addGroupBtn" type="button" data-i18n="addGroupBtn">添加供应组目标</button>
+    </div>
+  </details>
+</div>
+
+<div class="section">
+  <div class="section-head">
+    <h2 data-i18n="rulesTitle">两段式异常判定规则</h2>
+  </div>
+  <div class="grid">
+    <label class="field">
+      <span data-i18n="minProb">声明模型概率下限（0–1）</span>
+      <input id="minDeclaredProb" type="number" step="0.05" min="0" max="1">
+    </label>
+    <label class="field">
+      <span data-i18n="baselineDrop">基线跌幅阈值（0.05–1）</span>
+      <input id="baselineDrop" type="number" step="0.05" min="0.05" max="1">
+    </label>
+    <label class="field">
+      <span data-i18n="foreignSurge">异系次选抬头阈值（0.05–1）</span>
+      <input id="foreignSurge" type="number" step="0.05" min="0.05" max="1">
+    </label>
+    <label class="field">
+      <span data-i18n="confirmRounds">连续确认轮次（1–5）</span>
+      <input id="confirmRounds" type="number" min="1" max="5">
+    </label>
+    <label class="field">
+      <span data-i18n="cooldownMin">告警冷却（分钟）</span>
+      <input id="cooldownMin" type="number" min="0" max="1440">
+    </label>
+    <label class="field">
+      <span data-i18n="baselineWindow">基线窗口（轮次）</span>
+      <input id="baselineWindow" type="number" min="3" max="30">
+    </label>
+  </div>
+  <div class="row" style="margin-top:8px;">
+    <label class="check"><input id="reprobeGrey" type="checkbox"> <span data-i18n="reprobeGrey">命中灰区时自动追加一次独立复采确认</span></label>
+  </div>
+  <label class="field" style="margin-top:8px;">
+    <span data-i18n="siblingGroupsLabel">同系近亲容忍组（每行一组，逗号分隔模型 ID，例如：model-a, model-b）</span>
+    <textarea id="siblingGroups" placeholder="claude-opus-4.6, claude-opus-4.5"></textarea>
+  </label>
+</div>
+
+<div class="section">
+  <div class="section-head">
+    <h2 data-i18n="runsTitle">最近巡检记录</h2>
+    <span id="watchdogMeta" class="muted"></span>
+  </div>
+  <div id="runsList" class="muted"></div>
+</div>
+
+<div class="section">
+  <p style="margin:0 0 4px;">在本页的 GitHub Release 区域检查更新，核对版本后确认安装。更新前请等待正在进行的采样或巡检完成。</p>
+  <p lang="en" class="muted" style="margin:0;">Check for updates in the GitHub Release section on this page. Let active samples or monitor runs finish before confirming the update.</p>
+</div>
+
+<script src="/settings.js"></script>
 </html>
