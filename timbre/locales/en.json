@@ -1,7 +1,7 @@
 {
   "name": "Timbre",
-  "description": "Compare model fingerprints, sample rankings and timings with clean isolated plain-text sampling and native chat cards.",
-  "whenToUse": "Inspect the active model and smart route, fingerprint models, run isolated plain-text sampling, compare providers and history, check tokenizers or schedule anomaly monitoring.",
+  "description": "Compare model fingerprints, sample rankings and timings with isolated plain-text sampling, multi-target background monitoring, and anomaly/watchdog events.",
+  "whenToUse": "Inspect the active model and smart route, fingerprint models, run isolated plain-text sampling, compare providers and history, check tokenizers, or configure multi-target background route monitoring and alerts.",
   "tools": {
     "timbre_route": {
       "description": "Read the effective model, source type and smart route of this chat without sampling or changing settings."
@@ -30,7 +30,10 @@
       "description": "Omit arguments to get six texts. Supply six measured input token counts with identical framing for a differential check. No estimates or whole-chat usage."
     },
     "timbre_schedule": {
-      "description": "Only on explicit request with timing and zone, create a recurring check in this chat (5-part cron, IANA timezone). Each run costs ~900 integers. On uncertain receipt do not retry. Inspect, pause or delete in Cindy Automations."
+      "description": "Only on explicit request for a classic current-chat recurring check with timing and zone (5-part cron, IANA timezone). Prefer timbre_monitor for multi-target background monitoring."
+    },
+    "timbre_monitor": {
+      "description": "Manage native multi-target background route monitoring: inspect status and baselines (status), configure schedule and two-stage anomaly rules (configure), add/update targets or snapshot the active chat route (upsert_target), remove a target (remove_target), run or cancel a monitor round (run_now / cancel_run), inspect run history (history), or reset watchdog state (reset_watchdog). Only enable schedules or trigger runs on explicit user request."
     }
   }
 }

@@ -6,7 +6,7 @@
 
 [下载安装包](https://github.com/qsoyq/cindy-timbre-plugin/releases/latest) · [English guide](timbre/README.md) · [构建记录](https://github.com/qsoyq/cindy-timbre-plugin/actions/workflows/check.yml) · [Dubias 原理](https://lm.ikale.io/docs/principles/)
 
-在 Cindy 桌面版 0.1.150 或更高版本中导入 `timbre-1.2.4.cindy`，核对权限。也可以解压 CI 的 **timbre-cindy** 产物取得安装包。无需额外密钥。从 1.2.0 之前版本升级时需要确认后台任务权限（`agent.hiddenTasks`）。安装本身不会发起采样或设置定时任务。
+在 Cindy 桌面版 0.1.150 或更高版本中导入 `timbre-1.3.0.cindy`，核对权限。也可以解压 CI 的 **timbre-cindy** 产物取得安装包。无需额外密钥。从 1.3.0 之前版本升级时需要确认新增常驻运行（`launch: resident`）、只读供应组视图（`agent.hostTools: usage`）与插件事件（`routineEvents`）声明。安装本身不会发起采样或开启后台巡检。
 
 从 1.2.2 之前版本升级时，请先手动导入一次 v1.2.2 及以上版本。支持 GitHub Release 更新的 Cindy 桌面版可在听弦设置中检查并确认安装后续版本。
 
@@ -68,20 +68,38 @@ $timbre 给我分词器交叉验证的六条探针文本
 
 Cindy 整段上下文用量无法分离单条文本时，听弦会等待实测值。不能用估算值代替。兼容某种编码不能唯一确定模型，未匹配也可能来自模板变化或库外编码。该证据单独展示，不调整数字指纹概率。
 
-### 定时检测与提醒
+### 多目标后台路由巡检（v1.3.0，推荐）
+
+```text
+$timbre 查看多目标巡检状态
+$timbre 把当前会话路由加入巡检目标，每小时整点按 Asia/Shanghai 巡检一次
+```
+
+听弦内建独立于对话的后台巡检状态机，无需维护不断膨胀的长会话或外挂编排脚本：
+
+1. **多目标矩阵与供应组展开**：在插件设置页使用 Cindy 原生模型选择器，或在对话中通过 `timbre_monitor`（`upsert_target` / `from_current_session: true`）显式声明多个监测目标（精确锁定 `agentKind / providerId / model / effort / fastMode / agentDeviceId`）。也可配置供应组目标，采集前通过只读 `get_provider_group` 自动展开活跃成员并按具体路由与可见账号标识去重（注：宿主不暴露跨机/分享的上游账号指纹，跨机成员按 `(providerId, deviceId, model, effort, fastMode)` 去重）。
+2. **后台 Cron 状态机**：按 5 段 Cron 与 IANA 时区由插件后台串行或限流（并发 1–2）拉起独立上下文采样，记录 `running / succeeded / partial / failed / timeout / cancelled` 运行态与每个目标的滚动基线。正常轮次不唤醒外层对话 Agent；默认关闭，开启后才启动定时器（`node` 评分进程仍保持 `on-demand`）。
+3. **两段式可配置异常判定**：
+   - **第一层（确定性硬规则，零额外 Token）**：判定首候选偏离声明模型、声明模型概率跌破下限（`minDeclaredProbability`）、路由漂移、重复样本、超时或有效样本不足；支持连续 N 轮确认（`confirmRounds`）与告警冷却去重（`cooldownMinutes`）。
+   - **第二层（灰区与漂移策略）**：支持配置同系近亲容忍组（`siblingGroups`，同组小版本分流标为 `grey_zone / sibling_split` 而非硬告警）、相对近期均值的基线跌幅阈值（`baselineDropThreshold`）、异系次选抬头阈值（`foreignRunnerUpThreshold`），以及可选 `reprobeOnGreyZone`（命中灰区时自动追加一次独立复采确认）。
+4. **解耦告警出口与停更自检（Watchdog）**：
+   - 不硬编码任何通知渠道，也不引入任意外发 Webhook 权限；异常、恢复、停更与轮次完成均通过**桌面提醒（`notify`）+ 标准插件事件（`routineEvents`：`timbre.anomaly`、`timbre.recovered`、`timbre.stalled`、`timbre.run_completed`）**发出，用户可在 Cindy 自动化中按字段过滤订阅并对接 Bark、飞书、Slack 等任意渠道。
+   - 内建单目标与整轮超时自动清理（取消并归档未完成隐藏子任务），并持续追踪 `lastCompletedAt`：超过 `staleWindowMinutes` 未完成巡检（或在电脑休眠/重启恢复在线后检测到停更窗口已超限）时自动发出 `timbre.stalled` 事件与提醒。注：宿主电脑关机、持续休眠或 Cindy 退出期间无法离线触发，恢复在线后会第一时间补报。
+
+### 经典单对话定时检测
 
 ```text
 $timbre 每天北京时间 09:00 在这个对话检测一次模型指纹，只在异常时提醒
 ```
 
-只有明确要求并提供时间与时区才创建 Cindy 循环任务。绑定当前对话，每次做一次三题检测，会持续消耗额度并积累上下文。无异常时静默。第一候选与库内声明 ID 不同、路由变化、重复答案、独立采样失败或证据不足时，插件尝试发应用内提醒。定时任务还会要求执行模型在异常或失败时向宿主上报。提醒可能受宿主权限和限频影响。可在 Cindy 自动化中核对、暂停或删除。回执不确定时先检查是否已创建，避免重复计费。
+保留 `timbre_schedule` 兼容入口：只有明确要求并提供时间与时区才创建绑定当前对话的 Cindy 循环任务，每次在对话内做三题检测并持续消耗额度。多目标长期监控建议优先使用上面的多目标后台巡检（`timbre_monitor`）。
 
 ## 局限与数据范围
 
 - 四次快照无法捕获供应商内部隐藏切换。共享对话的历史、任务指令和工具格式也可能影响样本（独立纯文本采样可显著降低这类偏差，但仍受宿主系统提示词影响）。库内概率不能解释为流量占比，不能证明身份或替换行为。
-- `sessionContext` 和 `agent.hostTools.control` 用于读取当前任务与采样任务的生效路由。听弦不修改模型，不读取项目文件，不直接调用供应商 API。独立采样由 `agent.tasks` 与 `agent.hiddenTasks` 在隔离工作区创建、派发并回收结果，定时任务由 `agent.hostTools.scheduler` 创建，轻提示使用 `notify`，结果卡片使用 `card`。
-- `node` 在本地出题与评分。原始回答只在评分进程内临时使用（单轮最长约 15 分钟，独立采样批次运行中自动续期、最长 45 分钟），评分完成或重启即清理。题目和回答可能保留在 Cindy 的正常对话与任务记录中。插件不另行上传样本。
-- 本机插件存储 `/kv` 最多保留 100 条摘要，接近 64 KiB 时提前淘汰旧记录。包括时间、分题耗时、公开路由信息、带本机随机盐的供应商代号、候选 ID、联合置信度与异常标记。不会写入原始答案、会话、账号、设备或供应商内部 ID。存储失败时仍返回评分并标记未保存。
+- `sessionContext`、`agent.hostTools.control` 与只读 `agent.hostTools.usage` 用于读取当前任务与采样任务的生效路由以及可选供应组成员。听弦只读观测，不修改模型或路由配置，不读取项目文件，不直接调用供应商 API，不引入任意外网 Webhook。独立采样与后台巡检由 `agent.tasks` 与 `agent.hiddenTasks` 在隔离工作区创建、派发并回收结果；经典单对话定时任务由 `agent.hostTools.scheduler` 创建；事件通知使用 `routineEvents`，轻提示使用 `notify`，结果卡片使用 `card`。
+- `node` 在本地出题、评分与规则判定（`on-demand` 按需拉起）。原始回答只在评分进程内临时使用（单轮最长约 15 分钟，独立采样批次运行中自动续期、最长 45 分钟），评分完成或重启即清理。题目和回答可能保留在 Cindy 的正常对话与任务记录中。插件不另行上传样本。
+- 本机插件存储 `/kv` 保留巡检配置、目标状态、最近巡检摘要与最多 100 条检测历史摘要，接近 64 KiB 时优先淘汰最早的历史摘要，保留巡检目标与规则配置。历史与插件事件使用带本机随机盐的供应商代号，不写入原始答案、会话、账号或凭证。存储失败时仍返回评分并标记未保存。
 - [Dubias](https://github.com/Ikaleio/dubias) 的 `lmfpd-sdk@0.4.0` 和 `lmfpd-data@0.0.1797940686959` 随包分发。参考库构建于 2026-12-22，包含 89 种指纹。构建时用 `gpt-tokenizer@4.1.2` 生成固定计数。三份 MIT 许可随包提供。
 
 ## 开发与验证
@@ -94,7 +112,7 @@ npm test
 npm run package
 ```
 
-产物位于 `dist/timbre-1.2.4.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选择 `timbre/`。测试使用模拟宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过不代表归因准确率。
+产物位于 `dist/timbre-1.3.0.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选择 `timbre/`。测试使用模拟宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过不代表归因准确率。
 
 当修改 `timbre/ghost.json` 的 `version`（严格高于合并前版本且尚未存在同名 tag/Release）并合入 `main` 后，GitHub Actions 会在测试与打包通过后自动校验产物 SHA-256 并发布对应 `v<version>` Release（附带 `timbre-<version>.cindy`）。PR 与未提升版本号的 `main` 提交不会触发发布。
 

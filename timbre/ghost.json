@@ -2,16 +2,16 @@
   "schemaVersion": 3,
   "id": "timbre",
   "name": "听弦 Timbre",
-  "version": "1.2.4",
+  "version": "1.3.0",
   "minCindyVersion": "0.1.150",
   "author": "qsoyq",
-  "description": "对比模型指纹、分组排名和耗时，支持纯文本独立采样与卡片化结果展示，按供应商和路由追踪历史变化。",
-  "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器或定时监测路由异常。",
+  "description": "对比模型指纹、分组排名和耗时，支持纯文本独立采样、多目标后台定时巡检与异常/停更事件通知。",
+  "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器，或配置多目标后台路由巡检与异常告警。",
   "githubRelease": "qsoyq/cindy-timbre-plugin",
   "settingsHtml": "settings.html",
   "icon": "icon.png",
   "entry": "main.js",
-  "launch": "on-demand",
+  "launch": "resident",
   "command": "timbre",
   "sessionContext": true,
   "showTaskPreferences": false,
@@ -19,10 +19,68 @@
   "agent": {
     "hostTools": [
       "control",
-      "scheduler"
+      "scheduler",
+      "usage"
     ],
     "tasks": true,
     "hiddenTasks": true
+  },
+  "routineEvents": {
+    "events": [
+      {
+        "type": "timbre.anomaly",
+        "name": "路由指纹异常或灰区告警",
+        "fields": [
+          "targetId",
+          "targetLabel",
+          "model",
+          "declaredBankId",
+          "topCandidateId",
+          "verdict",
+          "severity",
+          "reason",
+          "consecutiveFailures",
+          "providerAlias"
+        ]
+      },
+      {
+        "type": "timbre.recovered",
+        "name": "监测目标恢复正常",
+        "fields": [
+          "targetId",
+          "targetLabel",
+          "model",
+          "declaredBankId",
+          "topCandidateId",
+          "previousSeverity",
+          "providerAlias"
+        ]
+      },
+      {
+        "type": "timbre.stalled",
+        "name": "巡检停更或超时告警",
+        "fields": [
+          "reason",
+          "lastCompletedAt",
+          "staleMinutes",
+          "targetId",
+          "targetLabel"
+        ]
+      },
+      {
+        "type": "timbre.run_completed",
+        "name": "一轮多目标巡检完成",
+        "fields": [
+          "runId",
+          "status",
+          "totalTargets",
+          "anomalyCount",
+          "warningCount",
+          "okCount",
+          "failedCount"
+        ]
+      }
+    ]
   },
   "node": {
     "entry": "node/worker.cjs",
@@ -144,7 +202,7 @@
     },
     {
       "name": "timbre_schedule",
-      "description": "仅用户明确要求定时检测并指定时间和时区后，按五段 cron 和 IANA 时区创建绑定当前对话的循环检测，每轮约 900 个整数。可能持续计费。回执不明勿重试，去 Cindy 自动化核对、暂停或删除。",
+      "description": "仅用户明确要求在当前对话创建经典循环检测并指定时间和时区后，按五段 cron 和 IANA 时区创建绑定当前对话的循环检测，每轮约 900 个整数。多目标后台巡检请优先使用 timbre_monitor。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -163,8 +221,250 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "timbre_monitor",
+      "description": "管理听弦原生多目标后台路由巡检：查看状态与基线（status）、配置定时与两段式异常规则（configure）、增改监测目标或快照当前会话具体路由（upsert_target）、移除目标（remove_target）、立即执行/中止一轮巡检（run_now / cancel_run）、查看巡检记录（history）或重置停更告警（reset_watchdog）。只在用户明确要求时开启定时或发起采样。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "configure",
+              "upsert_target",
+              "remove_target",
+              "run_now",
+              "cancel_run",
+              "history",
+              "reset_watchdog"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "cron": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "target_timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 1800000
+          },
+          "round_timeout_ms": {
+            "type": "integer",
+            "minimum": 2000,
+            "maximum": 7200000
+          },
+          "stale_window_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "notify_desktop": {
+            "type": "boolean"
+          },
+          "emit_events": {
+            "type": "boolean"
+          },
+          "rules": {
+            "type": "object",
+            "properties": {
+              "minDeclaredProbability": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "baselineWindow": {
+                "type": "integer",
+                "minimum": 3,
+                "maximum": 30
+              },
+              "baselineDropThreshold": {
+                "type": "number",
+                "minimum": 0.05,
+                "maximum": 1
+              },
+              "foreignRunnerUpThreshold": {
+                "type": "number",
+                "minimum": 0.05,
+                "maximum": 1
+              },
+              "confirmRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "cooldownMinutes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1440
+              },
+              "reprobeOnGreyZone": {
+                "type": "boolean"
+              },
+              "siblingGroups": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "minItems": 2
+                },
+                "maxItems": 32
+              }
+            },
+            "additionalProperties": false
+          },
+          "from_current_session": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 48
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "route",
+                  "provider_group"
+                ]
+              },
+              "permissionMode": {
+                "type": "string",
+                "enum": [
+                  "ask",
+                  "auto",
+                  "bypassPermissions"
+                ]
+              },
+              "route": {
+                "type": "object",
+                "properties": {
+                  "agentKind": {
+                    "type": "string",
+                    "enum": [
+                      "cc",
+                      "claude-code",
+                      "codex",
+                      "pi",
+                      "acp"
+                    ]
+                  },
+                  "providerId": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 160
+                  },
+                  "effort": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "fastMode": {
+                    "type": "boolean"
+                  },
+                  "agentDeviceId": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "additionalProperties": false
+              },
+              "group": {
+                "type": "object",
+                "properties": {
+                  "providerId": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "device": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "agentKind": {
+                    "type": "string",
+                    "enum": [
+                      "cc",
+                      "claude-code",
+                      "codex",
+                      "pi",
+                      "acp"
+                    ]
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 160
+                  },
+                  "effort": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "fastMode": {
+                    "type": "boolean"
+                  },
+                  "includePaused": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rules": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "target_id": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "target_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 48
+            },
+            "maxItems": 24
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
-  "releaseNotes": "独立采样卡片改为单卡片原地更新：timbre_batch 轮询进度时在同一张卡片内刷新进度条并保持运行态，完成后原地替换为最终结果卡，不再每次轮询重复推送新卡片，重复查询终态也不再复推；同时包含 v1.2.3 的远端/分享 Codex 独立采样权限继承、卡住自动显露与批次保活优化。权限声明不变。",
+  "releaseNotes": "v1.3.0 升级为通用多目标路由健康度巡检插件：新增多目标巡检清单（支持在设置页通过宿主模型选择器或 timbre_monitor 配置具体路由及供应组成员展开与去重）、内建后台 Cron 状态机（独立于对话、零外层编排会话膨胀）、两段式可配置异常判定（确定性阈值 + 同系近亲容忍组、基线漂移、异系抬头检测、可选灰区二次独立复采、连续确认与冷却去重）、解耦插件事件（routineEvents：timbre.anomaly / timbre.recovered / timbre.stalled / timbre.run_completed）及内建停更自检 Watchdog。升级需确认新增常驻运行（launch: resident）、只读供应组读取（agent.hostTools: usage）与插件事件声明；默认关闭巡检，安装不自动采样。",
   "notify": true
 }

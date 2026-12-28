@@ -89,6 +89,174 @@ function challenge(round) {
   }
 }
 
+const DEFAULT_MONITOR_RULES = {
+  minDeclaredProbability: 0.5,
+  baselineWindow: 7,
+  baselineDropThreshold: 0.25,
+  foreignRunnerUpThreshold: 0.2,
+  confirmRounds: 2,
+  cooldownMinutes: 120,
+  reprobeOnGreyZone: false,
+  siblingGroups: []
+}
+
+function normalizeMonitorRules(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {}
+  const clampNum = (v, min, max, fallback) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
+  const clampInt = (v, min, max, fallback) =>
+    Number.isInteger(v) ? Math.min(max, Math.max(min, v)) : fallback
+  const siblingGroups = Array.isArray(r.siblingGroups)
+    ? r.siblingGroups
+        .filter(g => Array.isArray(g))
+        .map(g => [...new Set(g.map(x => String(x || '').trim()).filter(Boolean))])
+        .filter(g => g.length >= 2)
+        .slice(0, 32)
+    : []
+  return {
+    minDeclaredProbability: clampNum(r.minDeclaredProbability, 0, 1, DEFAULT_MONITOR_RULES.minDeclaredProbability),
+    baselineWindow: clampInt(r.baselineWindow, 3, 30, DEFAULT_MONITOR_RULES.baselineWindow),
+    baselineDropThreshold: clampNum(r.baselineDropThreshold, 0.05, 1, DEFAULT_MONITOR_RULES.baselineDropThreshold),
+    foreignRunnerUpThreshold: clampNum(r.foreignRunnerUpThreshold, 0.05, 1, DEFAULT_MONITOR_RULES.foreignRunnerUpThreshold),
+    confirmRounds: clampInt(r.confirmRounds, 1, 5, DEFAULT_MONITOR_RULES.confirmRounds),
+    cooldownMinutes: clampInt(r.cooldownMinutes, 0, 1440, DEFAULT_MONITOR_RULES.cooldownMinutes),
+    reprobeOnGreyZone: Boolean(r.reprobeOnGreyZone),
+    siblingGroups
+  }
+}
+
+function canonicalRuleId(raw) {
+  return resolveBankModelId(raw) || normalizeModelId(raw)
+}
+
+function resolveSiblingSet(declaredId, siblingGroups) {
+  const set = new Set()
+  if (!declaredId) return set
+  const declCanon = canonicalRuleId(declaredId)
+  set.add(declCanon)
+  for (const group of siblingGroups || []) {
+    const resolved = group.map(canonicalRuleId).filter(Boolean)
+    if (resolved.includes(declCanon)) {
+      for (const id of resolved) set.add(id)
+    }
+  }
+  return set
+}
+
+function evaluateAnomaly(result, rawRules, baseline) {
+  const rules = normalizeMonitorRules(rawRules)
+  const hardStatusReasons = {
+    route_or_turn_changed: 'route_drift',
+    duplicate_sample: 'duplicate_sample',
+    sampling_failed: 'sampling_failed',
+    target_timeout: 'target_timeout'
+  }
+  if (!result || typeof result !== 'object') {
+    return { verdict: 'anomaly', severity: 'critical', reasons: ['sampling_failed'], metrics: {} }
+  }
+  if (hardStatusReasons[result.status]) {
+    return {
+      verdict: 'anomaly', severity: 'critical',
+      reasons: [hardStatusReasons[result.status]],
+      metrics: { status: result.status }
+    }
+  }
+  const full = result.status === 'scored' && typeof result.probability === 'number' && Array.isArray(result.candidates) && result.candidates.length > 0
+  if (!full) {
+    return {
+      verdict: 'anomaly', severity: 'critical',
+      reasons: ['insufficient_evidence'],
+      metrics: { status: result.status ?? 'unscorable', used: result.used ?? 0 }
+    }
+  }
+
+  const declaredBankId = result.bank?.matched_model_id ?? resolveBankModelId(result.route?.model)
+  const top1 = result.candidates[0]
+  if (!declaredBankId) {
+    return {
+      verdict: 'untracked', severity: 'none',
+      reasons: ['declared_not_in_bank'],
+      metrics: { top1_id: top1.id, top1_prob: top1.probability ?? null }
+    }
+  }
+
+  const siblingSet = resolveSiblingSet(declaredBankId, rules.siblingGroups)
+  const declaredProb = typeof result.declared_probability === 'number'
+    ? result.declared_probability
+    : (result.candidates.find(c => c.id === declaredBankId)?.probability ?? 0)
+  const declaredFamily = result.declared_family ?? result.candidates.find(c => c.id === declaredBankId)?.family ?? null
+  const siblingProbSum = result.candidates
+    .filter(c => siblingSet.has(canonicalRuleId(c.id)) && typeof c.probability === 'number')
+    .reduce((acc, c) => acc + c.probability, 0)
+  const top1IsDeclared = top1.id === declaredBankId
+  const top1IsSibling = !top1IsDeclared && siblingSet.has(canonicalRuleId(top1.id))
+
+  const baselineCount = Number.isInteger(baseline?.count) ? baseline.count : 0
+  const baselineMean = typeof baseline?.meanProb === 'number' && Number.isFinite(baseline.meanProb) ? baseline.meanProb : null
+  const baselineDrop = baselineCount >= 3 && baselineMean !== null ? Number((baselineMean - declaredProb).toFixed(6)) : null
+
+  const foreignCandidates = result.candidates.filter(c => {
+    if (c.id === declaredBankId) return false
+    if (siblingSet.has(canonicalRuleId(c.id))) return false
+    if (declaredFamily && c.family && c.family === declaredFamily) return false
+    return typeof c.probability === 'number' && c.probability >= rules.foreignRunnerUpThreshold
+  })
+
+  const metrics = {
+    declared_bank_id: declaredBankId,
+    declared_probability: Number(declaredProb.toFixed(6)),
+    declared_rank: result.declared_rank ?? null,
+    top1_id: top1.id,
+    top1_probability: typeof top1.probability === 'number' ? Number(top1.probability.toFixed(6)) : null,
+    sibling_probability: Number(Math.min(1, siblingProbSum).toFixed(6)),
+    baseline_count: baselineCount,
+    baseline_mean: baselineMean !== null ? Number(baselineMean.toFixed(6)) : null,
+    baseline_drop: baselineDrop,
+    foreign_candidates: foreignCandidates.map(c => ({ id: c.id, family: c.family, probability: Number(c.probability.toFixed(6)) }))
+  }
+
+  const criticalReasons = []
+  const greyReasons = []
+
+  if (!top1IsDeclared) {
+    if (top1IsSibling) {
+      if (siblingProbSum < rules.minDeclaredProbability) criticalReasons.push('sibling_group_below_threshold')
+      else greyReasons.push('sibling_split')
+    } else {
+      criticalReasons.push('top_candidate_differs')
+    }
+  } else if (declaredProb < rules.minDeclaredProbability) {
+    if (siblingSet.size > 1 && siblingProbSum >= rules.minDeclaredProbability) {
+      greyReasons.push('sibling_split')
+    } else {
+      criticalReasons.push('declared_prob_below_threshold')
+    }
+  }
+
+  if (baselineDrop !== null && baselineDrop >= rules.baselineDropThreshold) {
+    greyReasons.push('baseline_drop')
+  }
+  if (foreignCandidates.length > 0) {
+    greyReasons.push('foreign_candidate_surge')
+  }
+
+  if (criticalReasons.length > 0) {
+    return {
+      verdict: 'anomaly', severity: 'critical',
+      reasons: [...new Set([...criticalReasons, ...greyReasons])],
+      metrics
+    }
+  }
+  if (greyReasons.length > 0) {
+    return {
+      verdict: 'grey_zone', severity: 'warning',
+      reasons: [...new Set(greyReasons)],
+      metrics
+    }
+  }
+  return { verdict: 'ok', severity: 'none', reasons: [], metrics }
+}
+
 function analyze(detector, round) {
   const outputs = round.outputs
   const result = detector.analyze(outputs)
@@ -110,6 +278,8 @@ function analyze(detector, round) {
   const finished = Date.now()
   const resolvedId = resolveBankModelId(round.route.model)
   const exact = resolvedId !== null
+  const declaredIdx = exact ? result.results.findIndex(r => r.model === resolvedId) : -1
+  const declaredRow = declaredIdx >= 0 ? result.results[declaredIdx] : null
   const match = full && exact && candidates.length ? candidates[0].id === resolvedId : null
   return {
     status: result.decision, route: round.route, checked_snapshots: 4,
@@ -127,6 +297,9 @@ function analyze(detector, round) {
     })),
     used: result.used_outputs, sequence: result.sequence ?? null,
     rankings, candidates, probability: full ? result.probability : null,
+    declared_probability: full && declaredRow ? declaredRow.probability : null,
+    declared_rank: declaredIdx >= 0 ? declaredIdx + 1 : null,
+    declared_family: declaredRow ? declaredRow.family_name : null,
     matches_declared: match,
     alerts: match === false ? ['top_candidate_differs'] : full ? [] : ['insufficient_evidence'],
     guidance: 'Separate the observed route from offline matches. Subsets are uncalibrated. Only interpret joint probability within this bank. Shared context or hidden upstream changes can bias results. Never infer traffic shares or proof of identity. No attribution for not_model or unscorable.'
@@ -171,8 +344,61 @@ async function main() {
 
   function dispatch(method, params) {
     expire()
-    const { session, route, identity, challenge_id, answer } = params
-    if (method === 'timbre_tokenizer') return checkTokenizer(params.counts)
+    const safeParams = params && typeof params === 'object' ? params : {}
+    if (method === 'timbre_tokenizer') return checkTokenizer(safeParams.counts)
+    if (method === 'provider_alias') {
+      const salt = safeParams.salt || randomUUID()
+      const rawProvider = safeParams.provider
+      if (!rawProvider || typeof rawProvider !== 'string') throw Error('Missing provider')
+      return { salt, alias: createHmac('sha256', salt).update(rawProvider).digest('hex').slice(0, 12) }
+    }
+    if (method === 'monitor_challenges') {
+      const questions = generateChallenges(3)
+      return {
+        questions: questions.map(({ id, expected_count, prompt }) => ({ id, expected_count, prompt }))
+      }
+    }
+    if (method === 'evaluate_anomaly') {
+      return evaluateAnomaly(safeParams.result, safeParams.rules, safeParams.baseline)
+    }
+    if (method === 'monitor_score') {
+      const mRoute = safeParams.route
+      const rawOutputs = safeParams.outputs
+      if (!mRoute || !Array.isArray(rawOutputs) || rawOutputs.length !== 3) throw Error('Invalid monitor score payload')
+      const prepared = []
+      for (let i = 0; i < 3; i++) {
+        const entry = rawOutputs[i] || {}
+        const rawText = typeof entry.text === 'string' ? entry.text.slice(0, 20000) : ''
+        const expectedCount = Number.isInteger(entry.expected_count) && entry.expected_count > 0 ? entry.expected_count : 300
+        const parsed = parseNumbers(rawText)
+        const fullNormalized = parsed.join(',')
+        const normalized = parsed.slice(0, expectedCount).join(',')
+        if (fullNormalized && prepared.some(out => out.fullNormalized === fullNormalized || out.normalized === normalized)) {
+          const dupResult = {
+            status: 'duplicate_sample', mode: 'monitor', route: mRoute,
+            started_at: new Date(safeParams.started ?? Date.now()).toISOString(),
+            finished_at: new Date().toISOString(),
+            elapsed_ms: Math.max(0, Date.now() - (safeParams.started ?? Date.now())),
+            guidance: 'Duplicate answer across isolated monitor samples. Run discarded.'
+          }
+          return { result: dupResult, evaluation: evaluateAnomaly(dupResult, safeParams.rules, safeParams.baseline) }
+        }
+        prepared.push({
+          text: rawText, fullNormalized, normalized, parsed_count: parsed.length,
+          out_of_range: countOutOfRange(rawText), expected_count: expectedCount,
+          elapsed_ms: Math.max(0, Number.isFinite(entry.elapsed_ms) ? Math.round(entry.elapsed_ms) : 0)
+        })
+      }
+      const scored = analyze(detector, {
+        mode: 'monitor',
+        route: mRoute,
+        started: safeParams.started ?? Date.now(),
+        outputs: prepared
+      })
+      const evaluation = evaluateAnomaly(scored, safeParams.rules, safeParams.baseline)
+      return { result: scored, evaluation }
+    }
+    const { session, route, identity, challenge_id, answer } = safeParams
     if (!session || !route || !identity) throw Error('Missing runtime')
     const now = Date.now()
     if (method === 'provider') {
