@@ -8,4 +8,4 @@ Send **$timbre show monitor status** or open plugin settings to configure **nati
 
 You can also run **$timbre check this model’s fingerprint** in the current chat, **$timbre show the route only**, **$timbre compare providers and routes over my last 20 checks**, or **$timbre check the tokenizer**.
 
-Timbre is read-only and never modifies routes or account settings. Upgrading to 1.3.0 requests resident background execution (`launch: resident`), read-only provider-group inspection (`agent.hostTools: usage`) and plugin event publishing (`routineEvents`). Monitoring is disabled by default; installing starts no checks.
+Timbre is read-only and never modifies routes or account settings. Upgrading from versions earlier than 1.3.0 requests resident background execution (`launch: resident`), read-only provider-group inspection (`agent.hostTools: usage`) and plugin event publishing (`routineEvents`). Monitoring is disabled by default; installing starts no checks.

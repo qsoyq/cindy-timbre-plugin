@@ -6,9 +6,17 @@
 
 [下载安装包](https://github.com/qsoyq/cindy-timbre-plugin/releases/latest) · [English guide](timbre/README.md) · [构建记录](https://github.com/qsoyq/cindy-timbre-plugin/actions/workflows/check.yml) · [Dubias 原理](https://lm.ikale.io/docs/principles/)
 
-在 Cindy 桌面版 0.1.150 或更高版本中导入 `timbre-1.3.0.cindy`，核对权限。也可以解压 CI 的 **timbre-cindy** 产物取得安装包。无需额外密钥。从 1.3.0 之前版本升级时需要确认新增常驻运行（`launch: resident`）、只读供应组视图（`agent.hostTools: usage`）与插件事件（`routineEvents`）声明。安装本身不会发起采样或开启后台巡检。
+在 Cindy 桌面版 0.1.150 或更高版本中导入 `timbre-1.3.1.cindy`，核对权限。也可以解压 CI 的 **timbre-cindy** 产物取得安装包。无需额外密钥。从 1.3.0 之前版本升级时需要确认新增常驻运行（`launch: resident`）、只读供应组视图（`agent.hostTools: usage`）与插件事件（`routineEvents`）声明。安装本身不会发起采样或开启后台巡检。
 
 从 1.2.2 之前版本升级时，请先手动导入一次 v1.2.2 及以上版本。支持 GitHub Release 更新的 Cindy 桌面版可在听弦设置中检查并确认安装后续版本。
+
+## v1.3.1 更新
+
+减少普通任务中意外出现或重复显示「当前路由」卡片的情况。
+
+- 更新中英文插件说明，明确提示 AI 仅在用户主动询问本次对话的模型、来源或智能路由时查询，避免在开始、恢复或长时间执行其他任务时自行检查。
+- 仍可发送「$timbre 只看当前路由」手动查询。「仅元数据」表示这次查询只读取路由信息，不发起指纹采样，也不切换模型。
+- 本次调整通过提示引导 AI，无法完全杜绝误调用。从 v1.3.0 升级无需新增权限或重新配置，已设置的后台巡检照常运行。
 
 ## 在目标对话中检测
 
@@ -112,7 +120,7 @@ npm test
 npm run package
 ```
 
-产物位于 `dist/timbre-1.3.0.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选择 `timbre/`。测试使用模拟宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过不代表归因准确率。
+产物位于 `dist/timbre-1.3.1.cindy`。使用 Cindy Forge 时先运行 `npm run build`，再选择 `timbre/`。测试使用模拟宿主回执和合成样本，运行真实随包 SDK，不产生线上模型调用。测试通过不代表归因准确率。
 
 当修改 `timbre/ghost.json` 的 `version`（严格高于合并前版本且尚未存在同名 tag/Release）并合入 `main` 后，GitHub Actions 会在测试与打包通过后自动校验产物 SHA-256 并发布对应 `v<version>` Release（附带 `timbre-<version>.cindy`）。PR 与未提升版本号的 `main` 提交不会触发发布。
 

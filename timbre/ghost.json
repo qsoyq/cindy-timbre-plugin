@@ -2,11 +2,11 @@
   "schemaVersion": 3,
   "id": "timbre",
   "name": "听弦 Timbre",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "minCindyVersion": "0.1.150",
   "author": "qsoyq",
   "description": "对比模型指纹、分组排名和耗时，支持纯文本独立采样、多目标后台定时巡检与异常/停更事件通知。",
-  "whenToUse": "查看当前模型和智能路由、检测指纹、独立采样、对比检测历史与供应商、核验分词器，或配置多目标后台路由巡检与异常告警。",
+  "whenToUse": "用户明确询问本次对话实际使用的 AI 模型、来源或智能路由，或明确要求检测模型指纹、独立采样、对比检测历史与供应商、核验分词器、管理多目标后台路由巡检与异常告警。",
   "githubRelease": "qsoyq/cindy-timbre-plugin",
   "settingsHtml": "settings.html",
   "icon": "icon.png",
@@ -99,7 +99,7 @@
   "tools": [
     {
       "name": "timbre_route",
-      "description": "只查看当前任务的生效模型、来源类型与智能路由，不出题、不切换模型。",
+      "description": "仅在用户明确要求查看本次对话的生效模型、来源类型或智能路由时调用。不要在开始、恢复或长时间执行其他任务时主动自检或重复查询。会显示一张路由卡片，不出题、不切换模型。",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -465,6 +465,6 @@
       }
     }
   ],
-  "releaseNotes": "v1.3.0 升级为通用多目标路由健康度巡检插件：新增多目标巡检清单（支持在设置页通过宿主模型选择器或 timbre_monitor 配置具体路由及供应组成员展开与去重）、内建后台 Cron 状态机（独立于对话、零外层编排会话膨胀）、两段式可配置异常判定（确定性阈值 + 同系近亲容忍组、基线漂移、异系抬头检测、可选灰区二次独立复采、连续确认与冷却去重）、解耦插件事件（routineEvents：timbre.anomaly / timbre.recovered / timbre.stalled / timbre.run_completed）及内建停更自检 Watchdog。升级需确认新增常驻运行（launch: resident）、只读供应组读取（agent.hostTools: usage）与插件事件声明；默认关闭巡检，安装不自动采样。",
+  "releaseNotes": "减少普通任务中意外出现或重复显示「当前路由」卡片的情况。\n\n- 更新中英文插件说明，明确提示 AI 仅在用户主动询问本次对话的模型、来源或智能路由时查询，避免在开始、恢复或长时间执行其他任务时自行检查。\n- 仍可发送「$timbre 只看当前路由」手动查询。「仅元数据」表示这次查询只读取路由信息，不发起指纹采样，也不切换模型。\n- 本次调整通过提示引导 AI，无法完全杜绝误调用。从 v1.3.0 升级无需新增权限或重新配置，已设置的后台巡检照常运行。",
   "notify": true
 }

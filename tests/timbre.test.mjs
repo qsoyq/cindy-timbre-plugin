@@ -141,7 +141,7 @@ const fixture = (q, n) => Array.from({ length: q.expected_count ?? q }, (_, i) =
 
 test('manifest and both languages agree on tools, permissions and card capability', () => {
   assert.deepEqual(manifest.agent.hostTools, ['control', 'scheduler', 'usage'])
-  assert.equal(manifest.version, '1.3.0')
+  assert.equal(manifest.version, '1.3.1')
   assert.equal(manifest.launch, 'resident')
   assert.equal(manifest.githubRelease, 'qsoyq/cindy-timbre-plugin')
   assert.equal(manifest.settingsHtml, 'settings.html')
@@ -169,6 +169,30 @@ test('manifest and both languages agree on tools, permissions and card capabilit
     assert.deepEqual(Object.keys(listing.tools), manifest.tools.map(t => t.name))
     assert.match(read(manifest.readme[locale]), /\$timbre/)
   }
+})
+
+test('route discovery and tool guidance require explicit user intent in every locale', () => {
+  const zh = JSON.parse(read(manifest.locales['zh-CN']))
+  const en = JSON.parse(read(manifest.locales.en))
+  assert.equal(manifest.whenToUse, zh.whenToUse)
+  assert.equal(manifest.tools.find(t => t.name === 'timbre_route').description, zh.tools.timbre_route.description)
+  assert.match(zh.whenToUse, /用户明确.*本次对话/)
+  assert.match(en.whenToUse, /user explicitly.*this chat/i)
+  assert.match(zh.tools.timbre_route.description, /仅在用户明确.*不要.*自检/)
+  assert.match(en.tools.timbre_route.description, /only when the user explicitly.*do not.*self-check/i)
+})
+
+test('idle monitoring does not produce the metadata card, an explicit route query does', async () => {
+  const c = chat('idle', { boot: true, exportInternals: true })
+  const before = serial
+  assert.equal((await c.internals.monitorTick()).triggered, false)
+  assert.equal(c.cards.length, 0)
+  c.runtime.pending = null
+  const result = await c.call('timbre_route')
+  assert.equal(result.evidence, 'Cindy runtime metadata only')
+  assert.equal(c.cards.length, 1)
+  assert.match(c.cards[0].html, /当前路由.*仅元数据/)
+  assert.equal(serial, before)
 })
 
 test('route only uses effective metadata, emits a safe card, and skips worker', async () => {

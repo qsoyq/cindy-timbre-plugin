@@ -1,10 +1,10 @@
 {
   "name": "Timbre",
   "description": "Compare model fingerprints, sample rankings and timings with isolated plain-text sampling, multi-target background monitoring, and anomaly/watchdog events.",
-  "whenToUse": "Inspect the active model and smart route, fingerprint models, run isolated plain-text sampling, compare providers and history, check tokenizers, or configure multi-target background route monitoring and alerts.",
+  "whenToUse": "The user explicitly asks which AI model, source or smart route this chat uses, or requests model fingerprinting, isolated sampling, comparisons of providers or past results, tokenizer checks, or multi-target background route monitoring and alerts.",
   "tools": {
     "timbre_route": {
-      "description": "Read the effective model, source type and smart route of this chat without sampling or changing settings."
+      "description": "Only when the user explicitly asks to see this chat's active model, source type or smart route. Do not run self-checks or repeat queries when starting, resuming or spending a long time on another task. Displays a route card without sampling or switching models."
     },
     "timbre_start": {
       "description": "Only on a current-chat fingerprint request, replace any unfinished round in this chat. Answer three challenges directly as the current model (about 900 integers, billed as chat tokens). Use timbre_submit only to deliver each answer. Do not use code, calculators, external randomness or other models to choose numbers. Prefer timbre_batch when you want clean isolated sampling closer to Dubias."
